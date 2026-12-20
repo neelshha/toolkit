@@ -1,0 +1,22 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Settings</title>
+<link rel="stylesheet" href="../src/styles/tokens.css">
+<style>
+body{margin:0;background:var(--color-wash);font:15px/1.5 system-ui,sans-serif;color:var(--color-ink)}
+main{max-width:640px;margin:0 auto;padding:var(--space-6) var(--space-4)}
+h1{font-size:24px;margin:0 0 var(--space-4)}
+.card{background:var(--color-paper);border-radius:var(--radius-card);padding:var(--space-4);display:grid;gap:var(--space-3)}
+.row{display:flex;gap:var(--space-3);align-items:center}
+.avatar{width:40px;height:40px;border-radius:50%;background:var(--color-wash)}
+label{display:grid;gap:var(--space-1);font-size:13px;color:var(--color-ink-secondary)}
+input{font:inherit;padding:var(--space-2) var(--space-3);border:1px solid #e3e0da;border-radius:10px}
+.actions{display:flex;justify-content:flex-end}
+.btn{font:inherit;font-weight:500;border:0;border-radius:999px;padding:var(--space-2) var(--space-4);background:var(--color-accent);color:var(--color-ink)}
+@media(min-width:768px){.fields{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3)}}
+</style></head><body><main>
+<h1>Profile</h1>
+<section class="card" data-eyes="card">
+  <div class="row"><div class="avatar"></div><div><b>Ana Lima</b><br><span style="color:var(--color-ink-secondary)">ana@example.com</span></div></div>
+  <div class="fields"><label>Name<input value="Ana Lima"></label><label>Role<input value="Designer"></label></div>
+  <div class="actions"><button class="btn" data-eyes="primary-button">Save changes</button></div>
+</section>
+</main></body></html>

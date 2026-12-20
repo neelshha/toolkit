@@ -1,0 +1,17 @@
+---
+name: design-verify
+description: Use before finishing any UI change in any project, to check it against the design system and a reference. Runs det drift-lint on changed files and det eyes-loop against a reference image or page, fixes what they report, and reports honestly. Also use when asked to "check the UI", "match the design" or "verify the build".
+---
+
+# Verify UI changes with det
+
+Works in any project. Needs the `det` command (design-eng-tools) on PATH.
+
+1. **Context.** If the project has no `.design/context.json`, run `det context-pack` once. It writes the AGENTS.md design-system section, a project skill and the local `design-system` MCP server entry. Re-run it after tokens or components change.
+2. **Lint changed files.** `det drift-lint <files>` (or `det drift-lint` for the whole repo). Fix every error. Use `--fix` for exact token matches, then review the diff. Explain any warning you leave in place, citing its rule ID.
+3. **Look.** If there is a reference (an exported mock-up PNG, an approved screenshot, a reference HTML page or a previous build URL):
+   `det eyes-loop --url <local url or html> --ref <png|html|url> --breakpoints 375,768,1280`
+   - PNG references per width: name them `ref-{w}.png` and pass `--ref path/ref-{w}.png`.
+   - Mark key elements with `data-eyes="name"` in both build and reference pages to get exact style deltas.
+   Read `.design/eyes/report.json`. Fix style deltas first (they name the property, both values and the token), then pixel regions. Re-run. Stop after 3 rounds or on pass.
+4. **Report.** State what passed, what failed and why you stopped, what you could not verify (no reference, dynamic data, auth), and the decisions you were unsure about. Never claim a visual match you did not measure.

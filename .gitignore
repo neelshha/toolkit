@@ -1,0 +1,6 @@
+node_modules/
+.design/
+examples/acme-web/AGENTS.md
+examples/acme-web/CLAUDE.md
+examples/acme-web/.mcp.json
+examples/acme-web/.claude/

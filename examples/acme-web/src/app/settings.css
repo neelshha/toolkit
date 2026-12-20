@@ -1,0 +1,14 @@
+.settings-panel {
+  padding: 20px 16px;
+  border-radius: 16px;
+  background: #f1efeb;
+  color: #141414;
+  gap: 10px;
+}
+.settings-menu {
+  transition: all 400ms ease-in;
+  transform: scale(0);
+}
+.settings-menu[data-open] {
+  transform: scale(1);
+}

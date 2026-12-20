@@ -1,0 +1,17 @@
+:root {
+  --color-ink: #141414;
+  --color-ink-secondary: #5c5a56;
+  --color-paper: #ffffff;
+  --color-wash: #f1efeb;
+  --color-accent: #ff5b24;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --radius-chip: 14px;
+  --radius-card: 16px;
+  --motion-fast: 150ms;
+  --motion-base: 200ms;
+  --motion-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
