@@ -1,0 +1,23 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Invite members</title>
+<link rel="stylesheet" href="/src/styles/tokens.css">
+<style>
+body{margin:0;background:var(--color-wash);font:15px/1.5 system-ui,sans-serif;color:var(--color-ink)}
+main{max-width:560px;margin:0 auto;padding:var(--space-6) var(--space-4)}
+.card{background:var(--color-paper);border-radius:var(--radius-card);padding:var(--space-4);display:grid;gap:var(--space-3)}
+.hint{color:#9a9792;font-size:13px}
+input{font:inherit;padding:var(--space-2) var(--space-3);border:1px solid #e3e0da;border-radius:10px}
+.row{display:flex;gap:var(--space-2);align-items:center}
+.icon-btn{width:36px;height:36px;border-radius:50%;border:0;background:var(--color-wash);display:grid;place-items:center}
+.btn{font:inherit;font-weight:500;border:0;border-radius:999px;padding:var(--space-2) var(--space-4);background:var(--color-accent);color:var(--color-ink)}
+button:focus{outline:none}
+</style></head><body><main>
+<h1>Invite members</h1>
+<section class="card">
+  <p class="hint">Invites expire after 7 days.</p>
+  <div class="row">
+    <input type="email" placeholder="name@company.com">
+    <button class="icon-btn"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2"/></svg></button>
+  </div>
+  <div class="row"><button class="btn">Send invites</button></div>
+</section>
+</main></body></html>

@@ -3,8 +3,17 @@
   "version": "0.1.0",
   "description": "Stack-independent design-engineering tools: Context Pack, Drift Lint, Eyes Loop.",
   "type": "module",
-  "bin": { "det": "bin/det.js" },
-  "engines": { "node": ">=20" },
-  "scripts": { "test": "node --test test/*.test.js" },
-  "license": "MIT"
+  "bin": {
+    "det": "bin/det.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "axe-core": "^4.14.1"
+  }
 }

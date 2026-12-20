@@ -10,6 +10,9 @@ Design-engineering tools that work in any project, with any agent. No accounts, 
 | `det fixtures` | Reads a TypeScript type, Zod schema or JSON Schema and writes realistic worst-case data sets: empty, one, long (every field at its limit), many (1,000 rows), right-to-left and sparse. `det fixtures check` loads your page with each set at 320px and at 200% zoom and reports overflow, cut-off text and missing empty states. |
 | `det shift-guard` | Loads pages on a slow network with the cache off and a slowed CPU, records every layout shift, names the element and the cause (unsized image, content inserted above, font swap) with the fix, and saves a video of each load. |
 | `det skill-evals` | Runs prompts through your agent in fresh copies of the project, with and without a skill, grades the files it writes, flags rules that change nothing, and builds a blind A/B voting page. |
+| `det a11y` | Runs axe-core (WCAG 2.2 AA) plus a keyboard pass (visible focus, focus traps), suggests the nearest passing colour token for contrast failures, and keeps a baseline so CI fails only on new issues. |
+| `det adoption` | Maps how much of the UI uses your components versus raw elements that have a system equivalent, file by file, finds repeated one-off markup worth promoting to a component, and lists unused components. |
+| `det motion` | Drives the page through your actions, catches every animation, checks duration, easing, scale(0) and layout properties, interrupts each one halfway to see if it jumps, checks reduced motion, and records a quarter-speed video. |
 | `det mcp` | A small local MCP server so agents can search components and resolve tokens. It runs on your machine when the agent starts it. |
 | `det install-skills` | Copies the bundled skills (yours, Emil Kowalski's, Josh Puckett's link-previews) to `~/.claude/skills`. |
 
@@ -98,6 +101,41 @@ det skill-evals tally .design/evals/animate/votes.json  # after voting in vote.h
 Each prompt runs twice per `--runs`, once with the skill and once without, in temporary copies, so your project is never touched. Checks: `mustMatch` / `mustNotMatch` (regex over a file or all changed files), `changed` (a file path regex), and `driftLint`. Verdicts per check: **helps**, **hurts**, **no effect: already default** (a candidate to cut) or **no effect: fails either way**.
 
 This calls your agent for every run, which uses your agent's normal plan or quota. Skills installed globally in `~/.claude/skills` apply to both sides, so keep the skill under test in the project only. `examples/acme-web/evals/animate.json` runs against a stand-in agent: `det skill-evals examples/acme-web/evals --agent "node test/fake-agent.js {prompt}"`.
+
+## A11y Gate
+
+```sh
+det a11y --url http://localhost:3000/invite                 # axe + keyboard pass
+det a11y --url http://localhost:3000/invite --update-baseline   # accept today's issues
+det a11y --url http://localhost:3000/invite                 # from now on fails only on new ones
+```
+
+Contrast failures come with the closest colour token that passes, e.g. `use var(--color-ink-secondary) (6.9:1)` (run `det context-pack` first so it knows your tokens). The report ends with the checks automation cannot do (screen reader flow, zoom to 400%, meaningful alt text and so on). Uses axe-core (MPL-2.0, free); nothing is sent anywhere.
+
+## Adoption Map
+
+```sh
+det adoption                 # whole repo
+det adoption --min 80        # fail CI below 80% coverage
+det adoption --min-copies 2  # report one-offs repeated twice or more
+```
+
+Coverage is system components divided by system components plus raw elements that have an equivalent (`<button>` when you have `<Button>`, `<p>` when you have `<Text>`). Repeated one-offs are styled structures with the same shape in 3+ places, named from their class names (`.stat-tile` ×5 → `<StatTile>`). Add demo or generated folders to `ignore` in `det.config.json`.
+
+## Motion Inspector
+
+```sh
+det motion --url http://localhost:3000 --actions "click:#menu-btn,hover:.card,click:#open~press:Escape"
+```
+
+Actions are `click:`, `hover:`, `press:`, `focus:` and `wait:`, run in order. After `~` give the undo; without one, clicks and key presses repeat, hover moves away and focus blurs. For each action it reports every animation (element, transition or keyframes, properties, duration, easing) against MO-1 and MO-3 to MO-6, then:
+
+- **Interrupt.** Starts the action, freezes it halfway, undoes it, and measures the jump in the first frame. Transitions retarget smoothly; keyframe animations usually restart and jump.
+- **Reduced motion.** Runs the actions again with `prefers-reduced-motion: reduce` and lists anything that still moves.
+- **Frames.** Longest frame and frames over 50 ms with the CPU 4× slower.
+- **Video.** `slow-motion.webm` of every action and undo at quarter speed (`--no-video` to skip).
+
+Try it on the sample: `det motion --serve examples/acme-web --url pages/motion.html --actions "click:#sidebar-btn,click:#menu-btn,click:#toast-btn"`.
 
 ## Configuration (optional)
 

@@ -18,6 +18,12 @@ Usage
   det skill-evals [evals dir] [--agent "<command with {prompt}>"] [--runs 1]
                                     Run prompts with and without each skill and grade the results
   det skill-evals tally <votes.json>  Reveal which side won the blind votes
+  det a11y --url <page> [--serve <dir>] [--widths 375,1280] [--update-baseline]
+                                    axe-core scan plus a keyboard pass; fails only on issues new since the baseline
+  det adoption [dir] [--min <percent>]
+                                    How much UI uses system components, and repeated one-offs worth promoting
+  det motion --url <page> --actions "click:#open,hover:.card" [--serve <dir>]
+                                    Capture every animation, check timing, interrupt each halfway, check reduced motion
   det mcp [dir]                     Run the design-system MCP server on stdio (local, no account)
   det install-skills [--project] [--dir <path>] [--only a,b] [--force]
                                     Copy bundled skills to ~/.claude/skills (or this repo)
@@ -33,6 +39,9 @@ const run = {
   'fixtures': () => import('../src/fixtures.js').then(m => m.main(args)),
   'shift-guard': () => import('../src/shift-guard.js').then(m => m.main(args)),
   'skill-evals': () => import('../src/skill-evals.js').then(m => m.main(args)),
+  'a11y': () => import('../src/a11y.js').then(m => m.main(args)),
+  'adoption': () => import('../src/adoption.js').then(m => m.main(args)),
+  'motion': () => import('../src/motion.js').then(m => m.main(args)),
   'mcp': () => import('../src/mcp-server.js').then(m => m.main(args)),
   'install-skills': () => import('../src/install-skills.js').then(m => m.main(args)),
 }[cmd];

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Motion sample</title>
+<style>
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; display: flex; min-height: 100vh; background: #f7f6f3; color: #1c1b1a; }
+  button { font: inherit; padding: 8px 14px; border-radius: 10px; border: 1px solid #d6d3cd; background: #fff; cursor: pointer; }
+  main { flex: 1; padding: 32px; display: grid; gap: 16px; align-content: start; }
+  .row { display: flex; gap: 8px; }
+
+  /* Planted: width animation, 400 ms, ease-in (MO-1, MO-3, MO-6). */
+  .sidebar { width: 72px; background: #1c1b1a; transition: width 400ms ease-in; }
+  .sidebar.wide { width: 240px; }
+
+  /* Planted: keyframe entrance from scale(0) (MO-4). Closing removes the class,
+     so an open interrupted halfway snaps shut instead of reversing. */
+  .menu-wrap { position: relative; }
+  .menu { display: none; position: absolute; top: 44px; left: 0; width: 200px; padding: 6px; background: #fff; border: 1px solid #d6d3cd; border-radius: 12px; box-shadow: 0 8px 24px rgb(0 0 0 / .12); transform-origin: top left; }
+  .menu.open { display: block; animation: menu-in 240ms cubic-bezier(.23, 1, .32, 1); }
+  @keyframes menu-in { from { opacity: 0; transform: scale(0); } to { opacity: 1; transform: scale(1); } }
+  .menu p { margin: 0; padding: 6px 10px; border-radius: 8px; }
+
+  /* Good: a transition on transform and opacity, ease-out, retargets when
+     interrupted, and keeps only the fade with reduced motion on. */
+  .toast { position: fixed; right: 24px; bottom: 24px; padding: 12px 16px; border-radius: 12px; background: #1c1b1a; color: #fff; opacity: 0; transform: translateY(16px); transition: transform 200ms cubic-bezier(.23, 1, .32, 1), opacity 200ms cubic-bezier(.23, 1, .32, 1); }
+  .toast.show { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .toast { transform: none; transition: opacity 200ms ease-out; }
+  }
+</style>
+</head>
+<body>
+  <nav class="sidebar" id="sidebar" aria-label="Sidebar"></nav>
+  <main>
+    <h1>Motion sample</h1>
+    <div class="row">
+      <button id="sidebar-btn" onclick="sidebar.classList.toggle('wide')">Toggle sidebar</button>
+      <div class="menu-wrap">
+        <button id="menu-btn" onclick="menu.classList.toggle('open')">Menu</button>
+        <div class="menu" id="menu" role="menu"><p role="menuitem">Rename</p><p role="menuitem">Duplicate</p><p role="menuitem">Delete</p></div>
+      </div>
+      <button id="toast-btn" onclick="toast.classList.toggle('show')">Show toast</button>
+    </div>
+  </main>
+  <div class="toast" id="toast" role="status">Saved</div>
+</body>
+</html>

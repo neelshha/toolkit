@@ -2,5 +2,15 @@
   "name": "acme-web",
   "grid": 4,
   "maxDurationMs": 300,
-  "avoid": ["Cards inside cards", { "rule": "No text under 13px", "why": "Fails legibility on small screens" }]
+  "avoid": [
+    "Cards inside cards",
+    {
+      "rule": "No text under 13px",
+      "why": "Fails legibility on small screens"
+    }
+  ],
+  "ignore": [
+    "pages/**",
+    "design/**"
+  ]
 }

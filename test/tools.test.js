@@ -161,3 +161,54 @@ test('skill evals compare with and without, flag defaults, and tally blind votes
   fs.writeFileSync(path.join(out, 'votes.json'), JSON.stringify({ [id]: withSide }));
   assert.equal(tally(path.join(out, 'votes.json'), path.join(out, 'key.json')).with, 1);
 });
+
+test('a11y gate finds planted issues, suggests a token, and fails only on new issues after a baseline', { timeout: 180000 }, (t) => {
+  if (!hasPw()) return t.skip('playwright not installed');
+  const d = copy();
+  execFileSync('node', [DET, 'context-pack', '--quiet'], { cwd: d });
+  const a11y = () => spawnSync('node', [DET, 'a11y', '--serve', '.', '--url', 'pages/invite.html', '--json'], { cwd: d, encoding: 'utf8' });
+  let r = a11y();
+  assert.equal(r.status, 1);
+  let rep = JSON.parse(r.stdout);
+  const rules = rep.issues.map(i => i.rule);
+  for (const rule of ['button-name', 'color-contrast', 'focus-not-visible']) assert.ok(rules.includes(rule), rules.join(','));
+  assert.match(rep.issues.find(i => i.rule === 'color-contrast').fix, /--color-ink-secondary/);
+  execFileSync('node', [DET, 'a11y', '--serve', '.', '--url', 'pages/invite.html', '--update-baseline'], { cwd: d });
+  r = a11y();
+  assert.equal(r.status, 0);
+  assert.equal(JSON.parse(r.stdout).counts.new, 0);
+  const page = path.join(d, 'pages/invite.html');
+  fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace('#9a9792', '#5c5a56'));
+  rep = JSON.parse(a11y().stdout);
+  assert.equal(rep.counts.fixed, 1);
+});
+
+test('adoption map scores files, finds repeated one-offs and unused components', async () => {
+  const { analyse } = await import('../src/adoption.js');
+  const rep = analyse(EXAMPLE);
+  const billing = rep.files.find(f => f.file === 'src/app/Billing.tsx');
+  assert.ok(billing.coverage < 50);
+  assert.equal(rep.files.find(f => f.file === 'src/app/Dashboard.tsx').coverage, 100);
+  assert.ok(rep.oneOffs.some(o => o.name === 'StatTile' && o.count === 5));
+  assert.ok(rep.unused.includes('Dialog'));
+});
+
+test('motion inspector checks timing, interrupts halfway, and checks reduced motion', { timeout: 180000 }, async (t) => {
+  const { parseActions, easingKind, run } = await import('../src/motion.js');
+  assert.equal(easingKind('ease-in'), 'ease-in');
+  assert.equal(easingKind('cubic-bezier(0.23, 1, 0.32, 1)'), 'ease-out');
+  assert.equal(easingKind('cubic-bezier(0.42, 0, 0.58, 1)'), 'custom');
+  assert.deepEqual(parseActions('click:#open~press:Escape')[0].reverse, { type: 'press', arg: 'Escape' });
+  if (!hasPw()) return t.skip('playwright not installed');
+  const srv = await serve(EXAMPLE);
+  try {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'motion-'));
+    const rep = await run({ url: `${srv.url}/pages/motion.html`, actions: parseActions('click:#sidebar-btn,click:#menu-btn,click:#toast-btn'), out, record: false });
+    const ids = s => rep.steps[s].animations.flatMap(a => a.issues.map(i => i.id));
+    for (const id of ['MO-1', 'MO-3', 'MO-6', 'MO-5']) assert.ok(ids(0).includes(id), ids(0).join(','));
+    assert.ok(ids(1).includes('MO-4') && ids(1).includes('INT'), ids(1).join(','));
+    assert.equal(rep.steps[1].interrupt.jumps.length > 0, true);
+    assert.deepEqual(ids(2), []);
+    assert.equal(rep.steps[2].interrupt.jumps.length, 0);
+  } finally { await srv.close(); }
+});
