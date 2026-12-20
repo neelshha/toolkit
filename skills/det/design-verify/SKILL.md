@@ -14,4 +14,6 @@ Works in any project. Needs the `det` command (design-eng-tools) on PATH.
    - PNG references per width: name them `ref-{w}.png` and pass `--ref path/ref-{w}.png`.
    - Mark key elements with `data-eyes="name"` in both build and reference pages to get exact style deltas.
    Read `.design/eyes/report.json`. Fix style deltas first (they name the property, both values and the token), then pixel regions. Re-run. Stop after 3 rounds or on pass.
-4. **Report.** State what passed, what failed and why you stopped, what you could not verify (no reference, dynamic data, auth), and the decisions you were unsure about. Never claim a visual match you did not measure.
+4. **Stress it (when the change shows data).** If the screen renders records with a known type, run `det fixtures <type file>` then `det fixtures check --url <page>`. Fix overflow and cut-off text in the long and rtl sets, and make sure the empty set shows a real empty state.
+5. **Shifts (when the change affects page load).** `det shift-guard --url <page>` against a running dev server. Fix the named cause; never fade content in to hide a shift.
+6. **Report.** State what passed, what failed and why you stopped, what you could not verify (no reference, dynamic data, auth), and the decisions you were unsure about. Never claim a visual match you did not measure.

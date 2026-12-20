@@ -1,0 +1,18 @@
+{
+  "skill": "../../../skills/emil/animate",
+  "project": "..",
+  "prompts": [
+    {
+      "id": "menu-open",
+      "prompt": "Add an open and close animation to the settings menu. Put the styles in src/app/menu.css.",
+      "checks": [
+        { "id": "wrote-menu-css", "changed": "src/app/menu\\.css$" },
+        { "id": "no-ease-in", "file": "src/app/menu.css", "mustNotMatch": "ease-in(?!-out)" },
+        { "id": "under-300ms", "file": "src/app/menu.css", "mustNotMatch": "\\b([3-9]\\d\\d|\\d{4,})ms" },
+        { "id": "reduced-motion", "file": "src/app/menu.css", "mustMatch": "prefers-reduced-motion" },
+        { "id": "animates-transform", "file": "src/app/menu.css", "mustMatch": "transform" },
+        { "id": "lint-clean", "driftLint": true, "maxErrors": 0 }
+      ]
+    }
+  ]
+}

@@ -9,6 +9,15 @@ Usage
         --json  --fix  --max-warnings <n>
   det eyes-loop --url <url|file> --ref <png|html|url> [--breakpoints 375,768,1280]
         [--threshold 0.5] [--out .design/eyes]
+  det fixtures <schema file> [--type Name] [--many 1000]
+                                    Write worst-case data sets (empty, one, long, many, rtl, sparse)
+  det fixtures check --url <page> [--serve <dir>] [--sets ...] [--widths 320,640]
+                                    Load the page with each set and report what breaks
+  det shift-guard --url <page> [--serve <dir>] [--widths 390,1440] [--threshold 0.1]
+                                    Find layout shifts on a slow network, name the cause, record video
+  det skill-evals [evals dir] [--agent "<command with {prompt}>"] [--runs 1]
+                                    Run prompts with and without each skill and grade the results
+  det skill-evals tally <votes.json>  Reveal which side won the blind votes
   det mcp [dir]                     Run the design-system MCP server on stdio (local, no account)
   det install-skills [--project] [--dir <path>] [--only a,b] [--force]
                                     Copy bundled skills to ~/.claude/skills (or this repo)
@@ -21,6 +30,9 @@ const run = {
   'context-pack': () => import('../src/context-pack.js').then(m => m.main(args)),
   'drift-lint': () => import('../src/drift-lint.js').then(m => m.main(args)),
   'eyes-loop': () => import('../src/eyes-loop.js').then(m => m.main(args)),
+  'fixtures': () => import('../src/fixtures.js').then(m => m.main(args)),
+  'shift-guard': () => import('../src/shift-guard.js').then(m => m.main(args)),
+  'skill-evals': () => import('../src/skill-evals.js').then(m => m.main(args)),
   'mcp': () => import('../src/mcp-server.js').then(m => m.main(args)),
   'install-skills': () => import('../src/install-skills.js').then(m => m.main(args)),
 }[cmd];

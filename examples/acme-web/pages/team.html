@@ -1,0 +1,26 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Team</title>
+<link rel="stylesheet" href="/src/styles/tokens.css">
+<style>
+body{margin:0;background:var(--color-wash);font:15px/1.5 system-ui,sans-serif;color:var(--color-ink)}
+main{max-width:720px;margin:0 auto;padding:var(--space-6) var(--space-4)}
+h1{font-size:24px;margin:0 0 var(--space-4)}
+.list{background:var(--color-paper);border-radius:var(--radius-card);padding:var(--space-2) var(--space-4)}
+.row{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-3) 0;border-top:1px solid var(--color-wash)}
+.row:first-child{border-top:0}
+.who{display:grid;width:180px}
+.name{white-space:nowrap;font-weight:600}
+.email{color:var(--color-ink-secondary);font-size:13px;overflow:hidden;white-space:nowrap}
+.status{margin-inline-start:auto;font-size:12px;padding:2px 8px;border-radius:999px;background:var(--color-wash);white-space:nowrap}
+</style></head><body><main>
+<h1>Team</h1>
+<div class="list" id="list"></div>
+</main>
+<script>
+const demo = [{ name: 'Ana Lima', email: 'ana@example.com', status: 'active' }, { name: 'Sam Ortiz', email: 'sam@example.com', status: 'invited' }];
+const set = new URLSearchParams(location.search).get('fixture');
+const render = rows => { document.getElementById('list').innerHTML = rows.map(m => `<div class="row"><div class="who"><span class="name">${m.name}</span><span class="email">${m.email}</span></div><span class="status">${m.status}</span></div>`).join(''); };
+if (!set) render(demo);
+else fetch('/.design/fixtures/Member.json').then(r => r.json()).then(f => render(f.sets[set] || demo));
+</script>
+<script src="/.design/fixtures/det-fixtures.js"></script>
+</body></html>

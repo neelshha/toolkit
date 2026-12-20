@@ -7,6 +7,9 @@ Design-engineering tools that work in any project, with any agent. No accounts, 
 | `det context-pack` | Reads your tokens and components and writes the files agents read: an AGENTS.md section, a project skill, a local MCP server entry, and `.design/context.json`. |
 | `det drift-lint` | Flags hard-coded colours, spacing and radii, off-grid values, raw `<button>`s where a `<Button>` exists, and motion mistakes. Names the right token. `--fix` applies exact matches. |
 | `det eyes-loop` | Screenshots your page at each breakpoint, compares it with a reference image or page, and reports exact deltas ("padding 20px, reference 16px = space.4") plus a pixel diff. |
+| `det fixtures` | Reads a TypeScript type, Zod schema or JSON Schema and writes realistic worst-case data sets: empty, one, long (every field at its limit), many (1,000 rows), right-to-left and sparse. `det fixtures check` loads your page with each set at 320px and at 200% zoom and reports overflow, cut-off text and missing empty states. |
+| `det shift-guard` | Loads pages on a slow network with the cache off and a slowed CPU, records every layout shift, names the element and the cause (unsized image, content inserted above, font swap) with the fix, and saves a video of each load. |
+| `det skill-evals` | Runs prompts through your agent in fresh copies of the project, with and without a skill, grades the files it writes, flags rules that change nothing, and builds a blind A/B voting page. |
 | `det mcp` | A small local MCP server so agents can search components and resolve tokens. It runs on your machine when the agent starts it. |
 | `det install-skills` | Copies the bundled skills (yours, Emil Kowalski's, Josh Puckett's link-previews) to `~/.claude/skills`. |
 
@@ -19,7 +22,7 @@ Yes, if your UI is built from code. It reads source files, not a framework:
 - **Lint:** CSS, SCSS, JSX/TSX, Vue, Svelte, HTML, and Tailwind classes (`p-[13px]`, `bg-[#ff5b24]`, `transition-all`).
 - **Eyes Loop:** anything a browser can open: a dev server URL, a Storybook story, a static HTML file. Native iOS/Android screens are not covered yet.
 
-Tested on the bundled sample and on an unrelated open-source repo (DialKit: 41 components and 62 tokens found with no configuration).
+Tested on the bundled sample (which has deliberate problems for every tool) and on an unrelated open-source repo (DialKit: 41 components and 62 tokens found with no configuration).
 
 ## Install once, use everywhere
 
@@ -45,6 +48,56 @@ det eyes-loop --url http://localhost:3000/settings --ref design/settings-{w}.png
 - A page or URL: `--ref design/settings.html` or `--ref https://staging.example.com/settings`. Add `data-eyes="name"` to key elements in both pages to get exact style deltas.
 
 It writes `.design/eyes/report.html` (side by side and diff) and `report.json` (for agents). Exit code 1 means it failed, so you can put it in CI.
+
+## Worst-case Fixtures
+
+```bash
+det fixtures src/types/member.ts            # or a Zod file, or a JSON Schema
+det fixtures check --url http://localhost:3000/team
+det fixtures check --serve . --url /pages/team.html   # serve a folder instead
+```
+
+Limits come from the schema: Zod `.max(80)`, JSON Schema `maxLength`, or a `// max 80` comment in a TypeScript interface. Long values stay realistic (a long hyphenated name, a long but valid email), never random characters. Files go to `.design/fixtures/<Type>.json` with one key per set.
+
+Your app reads the set from the URL: `new URLSearchParams(location.search).get('fixture')`. Add `.design/fixtures/det-fixtures.js` in development for a floating switcher. Mark your empty state with `data-empty-state` so the check can find it.
+
+## Shift Guard
+
+```bash
+det shift-guard --url http://localhost:3000/pricing,http://localhost:3000/ --widths 390,1440
+```
+
+Throttling only applies to http(s) pages, so point it at a dev server or use `--serve <dir>`. Scores use the standard layout-shift (CLS) method: 0.1 or less is good. It writes `.design/shifts/report.html` with a video per page and width. Run it before and after a fix to keep both videos. The rule: fix the cause, and never fade content in to hide a shift.
+
+## Skill Evals
+
+Write an eval file per skill, for example `evals/animate.json`:
+
+```json
+{
+  "skill": ".claude/skills/animate",
+  "prompts": [{
+    "id": "menu-open",
+    "prompt": "Add an open and close animation to the settings menu in src/app/menu.css.",
+    "checks": [
+      { "id": "no-ease-in", "file": "src/app/menu.css", "mustNotMatch": "ease-in(?!-out)" },
+      { "id": "reduced-motion", "file": "src/app/menu.css", "mustMatch": "prefers-reduced-motion" },
+      { "id": "lint-clean", "driftLint": true, "maxErrors": 0 }
+    ],
+    "preview": "pages/settings.html"
+  }]
+}
+```
+
+```bash
+det skill-evals evals                                   # uses Claude Code: claude -p
+det skill-evals evals --agent "codex exec {prompt}"     # any agent CLI that edits files
+det skill-evals tally .design/evals/animate/votes.json  # after voting in vote.html
+```
+
+Each prompt runs twice per `--runs`, once with the skill and once without, in temporary copies, so your project is never touched. Checks: `mustMatch` / `mustNotMatch` (regex over a file or all changed files), `changed` (a file path regex), and `driftLint`. Verdicts per check: **helps**, **hurts**, **no effect: already default** (a candidate to cut) or **no effect: fails either way**.
+
+This calls your agent for every run, which uses your agent's normal plan or quota. Skills installed globally in `~/.claude/skills` apply to both sides, so keep the skill under test in the project only. `examples/acme-web/evals/animate.json` runs against a stand-in agent: `det skill-evals examples/acme-web/evals --agent "node test/fake-agent.js {prompt}"`.
 
 ## Configuration (optional)
 
@@ -88,7 +141,7 @@ Josh Puckett's interface-craft bundle (Storyboard Animation, DialKit, Design Cri
 ## Development
 
 ```bash
-npm test                                  # 8 tests, including a real Eyes Loop run
+npm test                                  # 12 tests, including real browser runs
 cd examples/acme-web && node ../../bin/det.js drift-lint
 ```
 

@@ -1,0 +1,25 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pricing</title>
+<link rel="stylesheet" href="/src/styles/tokens.css">
+<style>
+body{margin:0;background:var(--color-wash);font:15px/1.5 system-ui,sans-serif;color:var(--color-ink)}
+main{max-width:960px;margin:0 auto;padding:var(--space-6) var(--space-4)}
+.hero{width:100%;height:auto;display:block;border-radius:var(--radius-card)}
+.promo{background:var(--color-ink);color:var(--color-paper);padding:var(--space-3) var(--space-4);border-radius:var(--radius-chip);margin-bottom:var(--space-4)}
+.promo-slot{min-height:48px;margin-bottom:var(--space-4)}.promo-slot .promo{margin:0}
+.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:var(--space-4);margin-top:var(--space-6)}
+.plan{background:var(--color-paper);border-radius:var(--radius-card);padding:var(--space-4)}
+</style></head><body><main>
+<div id="promo" class="promo-slot"></div>
+<img class="hero" src="/pages/hero.svg" alt="Acme product overview" width="1200" height="500">
+<h1>Pricing</h1>
+<div class="plans">
+  <section class="plan" data-plan="free"><h2>Free</h2><p>For trying things out.</p></section>
+  <section class="plan" data-plan="pro"><h2>Pro</h2><p>For teams shipping every week.</p></section>
+  <section class="plan" data-plan="enterprise"><h2>Enterprise</h2><p>For organisations with many teams.</p></section>
+</div>
+</main>
+<script>
+// Simulates a promo fetched after load.
+setTimeout(() => { document.getElementById('promo').innerHTML = '<div class="promo">Save 20% on yearly plans this month.</div>'; }, 1200);
+</script>
+</body></html>
