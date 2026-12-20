@@ -38,7 +38,7 @@ function oklab({ r, g, b }) {
     0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
 }
 
-// Distance in OKLab, scaled so ~1 is a just-noticeable difference.
+// Distance in OKLab, scaled by 100. CSS Color 4 treats 0.02 (2 here) as a just-noticeable difference.
 export function deltaE(c1, c2) {
   const [a, b] = [oklab(c1), oklab(c2)];
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * 100 + Math.abs((c1.a ?? 1) - (c2.a ?? 1)) * 50;

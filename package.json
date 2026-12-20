@@ -1,7 +1,7 @@
 {
   "name": "design-eng-tools",
   "version": "0.1.0",
-  "description": "Stack-independent design-engineering tools: Context Pack, Drift Lint, Eyes Loop.",
+  "description": "Stack-independent design-engineering tools: context pack, drift lint, visual diff, worst-case fixtures, layout shifts, accessibility, adoption and motion checks.",
   "type": "module",
   "bin": {
     "det": "bin/det.js"

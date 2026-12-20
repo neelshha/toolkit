@@ -59,13 +59,13 @@ async function keyboardPass(page, maxTabs = 60) {
       if (!el || el === document.body) return null;
       const describe = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (e.classList.length ? '.' + [...e.classList].slice(0, 2).join('.') : '') + (e.innerText ? ` "${e.innerText.trim().slice(0, 30)}"` : e.getAttribute('aria-label') ? ` [${e.getAttribute('aria-label')}]` : '');
       const cs = getComputedStyle(el);
-      const ring = (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) || (cs.boxShadow && cs.boxShadow !== 'none');
-      // Compare with the unfocused look to catch custom indicators (border/background change).
-      const snap = { b: cs.borderColor, bg: cs.backgroundColor, c: cs.color, td: cs.textDecorationLine };
-      el.blur(); const u = getComputedStyle(el);
-      const changed = snap.b !== u.borderColor || snap.bg !== u.backgroundColor || snap.c !== u.color || snap.td !== u.textDecorationLine;
+      // Compare the focused look with the unfocused look: a ring, shadow, border, fill or underline
+      // must appear or change. A shadow or outline that is always there does not count.
+      const look = s => [s.outlineStyle === 'none' || parseFloat(s.outlineWidth) === 0 ? 'none' : `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor}`, s.boxShadow, s.borderColor, s.backgroundColor, s.color, s.textDecorationLine].join('|');
+      const focused = look(cs);
+      el.blur(); const changed = focused !== look(getComputedStyle(el));
       el.focus({ preventScroll: true });
-      return { id: describe(el), visible: ring || changed, rect: el.getBoundingClientRect().toJSON() };
+      return { id: describe(el), visible: changed, rect: el.getBoundingClientRect().toJSON() };
     });
     if (!info) { if (seen.length) break; else continue; }
     if (seen.length && info.id === seen[0]) break; // wrapped around
@@ -148,7 +148,7 @@ export async function main(args) {
     console.log(`Baseline saved with ${report.issues.length} known issues: ${baselineFile}. Future runs fail only on new ones.`);
   }
   if (args.json) console.log(JSON.stringify(report, null, 2));
-  else {
+  else if (!args['update-baseline']) {
     for (const i of report.issues.filter(x => x.status === 'new')) console.log(`new       ${i.rule.padEnd(20)} ${i.target}\n          ${i.fix || i.help}`);
     if (report.counts.existing) console.log(`\n${report.counts.existing} existing issues are in the baseline (not blocking).`);
     if (report.counts.fixed) console.log(`${report.counts.fixed} baseline issues are now fixed. Run with --update-baseline to lock that in.`);

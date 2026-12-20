@@ -41,7 +41,7 @@ function nameFor(n) {
   if (c) return pascal(c);
   const kids = n.children.map(k => k.tag);
   if (kids.includes('img') && kids.some(k => /^(span|p|h\d|strong)$/.test(k))) return 'MediaRow';
-  if (kids.filter(k => /^h\d|strong|b$/.test(k)).length && kids.includes('p')) return 'InfoTile';
+  if (kids.filter(k => /^(h\d|strong|b)$/.test(k)).length && kids.includes('p')) return 'InfoTile';
   return 'Pattern';
 }
 

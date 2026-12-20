@@ -1,6 +1,6 @@
 # design-eng-tools (`det`)
 
-Design-engineering tools that work in any project, with any agent. No accounts, no services, nothing to pay for: it is Node plus (for Eyes Loop) Playwright, running on your machine.
+Design-engineering tools that work in any project, with any agent. No accounts, no services, nothing to pay for: it is Node, plus Playwright for the tools that open a browser, running on your machine. The one npm dependency is axe-core (MPL-2.0, free).
 
 | Command | What it does |
 |---|---|
@@ -23,7 +23,7 @@ Yes, if your UI is built from code. It reads source files, not a framework:
 - **Tokens:** DTCG JSON (any file with `token`, `theme` or `design` in its path) and CSS custom properties, including Tailwind v4 `@theme`. Aliases resolve.
 - **Components:** `.tsx`, `.jsx`, `.vue`, `.svelte` and SwiftUI `.swift` files in `components/`, `ui/` or `design-system/` folders (or folders you list). Props come from TypeScript interfaces, destructuring, `defineProps` or `export let`.
 - **Lint:** CSS, SCSS, JSX/TSX, Vue, Svelte, HTML, and Tailwind classes (`p-[13px]`, `bg-[#ff5b24]`, `transition-all`).
-- **Eyes Loop:** anything a browser can open: a dev server URL, a Storybook story, a static HTML file. Native iOS/Android screens are not covered yet.
+- **Browser tools** (Eyes Loop, Fixtures check, Shift Guard, A11y Gate, Motion Inspector): anything a browser can open: a dev server URL, a Storybook story, a static HTML file. Native iOS/Android screens are not covered yet.
 
 Tested on the bundled sample (which has deliberate problems for every tool) and on an unrelated open-source repo (DialKit: 41 components and 62 tokens found with no configuration).
 
@@ -31,7 +31,7 @@ Tested on the bundled sample (which has deliberate problems for every tool) and 
 
 ```bash
 npm install -g github:neelshha/design-eng-tools   # puts `det` on your PATH
-npx playwright install chromium                 # only for eyes-loop, once
+npx playwright install chromium                 # once, for the browser tools
 det install-skills                              # skills for Claude Code in every project
 ```
 
@@ -43,7 +43,7 @@ det drift-lint          # whole repo; or pass changed files
 det eyes-loop --url http://localhost:3000/settings --ref design/settings-{w}.png
 ```
 
-`context-pack` adds `@AGENTS.md` to CLAUDE.md and the `design-system` server to `.mcp.json`, so Claude Code picks everything up. Cursor, Codex and other agents read AGENTS.md and `.mcp.json` too. Commit those files to share them with your team.
+`context-pack` adds `@AGENTS.md` to CLAUDE.md and the `design-system` server to `.mcp.json`, so Claude Code picks everything up. Cursor and Codex read AGENTS.md too; to give them the MCP tools, add the same command (`det mcp .`) to their own MCP settings (`.cursor/mcp.json` for Cursor, `~/.codex/config.toml` for Codex). Commit the files to share them with your team.
 
 ## Eyes Loop references
 
@@ -110,7 +110,7 @@ det a11y --url http://localhost:3000/invite --update-baseline   # accept today's
 det a11y --url http://localhost:3000/invite                 # from now on fails only on new ones
 ```
 
-Contrast failures come with the closest colour token that passes, e.g. `use var(--color-ink-secondary) (6.9:1)` (run `det context-pack` first so it knows your tokens). The report ends with the checks automation cannot do (screen reader flow, zoom to 400%, meaningful alt text and so on). Uses axe-core (MPL-2.0, free); nothing is sent anywhere.
+Contrast failures come with the closest colour token that passes, e.g. `Closest passing token: color.ink-secondary (#5c5a56, 6.9:1) → var(--color-ink-secondary)` (run `det context-pack` first so it knows your tokens). The keyboard pass flags any focusable element whose look does not change when it gets focus. The report ends with the checks automation cannot do (focus order, screen reader announcements, 200% zoom, meaningful alt text and so on). Uses axe-core (MPL-2.0, free); nothing is sent anywhere.
 
 ## Adoption Map
 
@@ -164,7 +164,7 @@ Set `"grid": 0` if your spacing scale is not on a fixed grid. Silence one line w
 
 ## Rules
 
-Every finding cites a rule ID (DS-1 to DS-3 for components and tokens, MO-1 to MO-6 for motion, VR-1 and VR-2 for verification, PR-1 for process). The motion rules follow Emil Kowalski's published standards. They are written into AGENTS.md with the reason for each, so agents follow them while building, and Drift Lint checks them afterwards.
+Drift Lint and Motion Inspector findings cite a rule ID (DS-1 to DS-3 for components and tokens, MO-1 to MO-6 for motion, VR-1 and VR-2 for verification, PR-1 for process). The motion rules follow Emil Kowalski's published skills (bundled in `skills/emil`), including his exceptions: modals, drawers, sheets and toasts may run up to 500 ms. They are written into AGENTS.md with the reason for each, so agents follow them while building, and Drift Lint checks them afterwards.
 
 ## Bundled skills
 
@@ -179,7 +179,7 @@ Josh Puckett's interface-craft bundle (Storyboard Animation, DialKit, Design Cri
 ## Development
 
 ```bash
-npm test                                  # 12 tests, including real browser runs
+npm test                                  # 15 tests, including real browser runs
 cd examples/acme-web && node ../../bin/det.js drift-lint
 ```
 

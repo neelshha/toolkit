@@ -83,7 +83,7 @@ const INIT = () => {
 function rulesFor(a, maxMs) {
   const out = [];
   const once = a.iterations !== 'infinite';
-  if (once && a.duration > maxMs) out.push({ id: 'MO-1', severity: 'warning', message: `${a.duration} ms is over the ${maxMs} ms cap for UI motion.` });
+  if (once && a.duration > maxMs) out.push({ id: 'MO-1', severity: 'warning', message: `${a.duration} ms is over the ${maxMs} ms cap for UI motion (modals, drawers, sheets and toasts may run up to 500 ms).` });
   if (easingKind(a.easing) === 'ease-in') out.push({ id: 'MO-3', severity: 'warning', message: `Eases in (${a.easing}): it starts slow, so it feels late. Use an ease-out curve.` });
   if (a.keyframes.some(k => /scale\(\s*0(\s*[,)])|scale\(\s*0\s*\)|^0$/.test(k.transform || '') || /^0(\s|$)/.test(k.scale || '') || /matrix\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0/.test(k.transform || '')))
     out.push({ id: 'MO-4', severity: 'error', message: 'Animates from scale(0). Start from about 0.95 with opacity 0.' });
@@ -168,7 +168,7 @@ async function interrupt(browser, url, actions, i) {
       if (d.move > 12) why.push(`moves ${Math.round(d.move)}px`);
       if (d.scale > 0.1) why.push(`scale ${b.sx.toFixed(2)} → ${c.sx.toFixed(2)}`);
       if (d.size > 24) why.push(`size changes ${Math.round(d.size)}px`);
-      if (why.length) jumps.push({ target: b.target, change: why.join(', ') });
+      if (why.length) jumps.push({ target: b.target, change: c.hidden && !b.hidden ? 'disappears at once' : why.join(', '), vanished: c.hidden && !b.hidden });
     });
     return { tested: true, jumps };
   } finally { await ctx.close(); }
@@ -180,7 +180,7 @@ const SAMPLE = () => {
     const hidden = cs.display === 'none' || cs.visibility === 'hidden' || !el.isConnected;
     const mx = new DOMMatrixReadOnly(cs.transform === 'none' ? undefined : cs.transform);
     const r = el.getBoundingClientRect();
-    return { target: window.__motion.describe(el), opacity: hidden ? 0 : +cs.opacity, tx: mx.m41, ty: mx.m42, sx: Math.hypot(mx.a, mx.b), w: r.width, h: r.height };
+    return { target: window.__motion.describe(el), hidden, opacity: hidden ? 0 : +cs.opacity, tx: mx.m41, ty: mx.m42, sx: Math.hypot(mx.a, mx.b), w: r.width, h: r.height };
   });
 };
 
@@ -269,7 +269,7 @@ export async function run({ url, actions, maxMs = 300, out = '.design/motion', c
       steps[i].interrupt = r;
       for (const j of r?.jumps || []) {
         const anim = steps[i].animations.find(x => x.target === j.target) || steps[i].animations[0];
-        anim.issues.push({ id: 'INT', severity: 'error', message: `Jumps when interrupted halfway (${j.change}). ${anim.kind === 'keyframes' ? 'Keyframe animations restart instead of reversing: use a transition, or a spring that retargets.' : 'Animate the exit from the current value instead of resetting.'}` });
+        anim.issues.push({ id: 'INT', severity: 'error', message: `Jumps when undone halfway (${j.change}). ${j.vanished ? 'It is removed with no exit, so a half-open state snaps away. Keep it mounted and transition it out from its current value.' : anim.kind === 'keyframes' ? 'Keyframe animations restart instead of reversing: use a transition, or a spring that retargets.' : 'Animate the exit from the current value instead of resetting.'}` });
       }
     }
     // Pass 3 and 4: reduced motion, frame timing.
@@ -280,8 +280,10 @@ export async function run({ url, actions, maxMs = 300, out = '.design/motion', c
 
   for (const r of reducedMotion) {
     const step = steps.find(s => s.action === r.action);
-    const anim = step?.animations.find(x => x.target === r.target);
-    (anim?.issues || (step && (step.issues ||= [])))?.push({ id: 'MO-5', severity: 'warning', message: `Still animates ${r.props.join(', ')} with reduced motion on. Keep a fade, or no motion.` });
+    const anim = step?.animations.find(x => x.target === r.target && x.props.some(p => r.props.includes(p))) || step?.animations.find(x => x.target === r.target);
+    if (!step) continue;
+    if (!anim) step.animations.push({ target: r.target, kind: 'reduced motion only', name: '', duration: r.duration, delay: 0, iterations: 1, easing: '', props: r.props, keyframes: [], issues: [] });
+    (anim || step.animations.at(-1)).issues.push({ id: 'MO-5', severity: 'warning', message: `Still animates ${r.props.join(', ')} with reduced motion on. Keep a fade, or no motion.` });
   }
   const all = steps.flatMap(s => s.animations.flatMap(a => a.issues));
   const report = {

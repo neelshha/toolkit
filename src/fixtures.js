@@ -180,7 +180,7 @@ function longString(f, i) {
   const h = f.format || hint(f.name);
   const n = f.max ?? ({ email: 64, url: 160, phone: 22, id: 36, color: 9, person: 64, title: 120, text: 600, place: 60, role: 60 }[h] ?? 120);
   switch (h) {
-    case 'email': { const dom = '@subdomain.example-company.co.uk', local = 'maximiliana.alexandra.wolfeschlegel-steinhausen'; return local.slice(0, Math.max(1, n - dom.length)) + dom; }
+    case 'email': { const local = 'maximiliana.alexandra.wolfeschlegel-steinhausen'; const dom = n - '@subdomain.example-company.co.uk'.length >= 8 ? '@subdomain.example-company.co.uk' : '@example.com'; return local.slice(0, Math.max(1, n - dom.length)) + dom; }
     case 'url': return fit(`https://example.com/${UNBROKEN}/${'a'.repeat(n)}`, { max: n });
     case 'id': case 'uuid': return '00000000-0000-4000-8000-000000000000'.slice(0, n);
     case 'color': return '#ff5b24';

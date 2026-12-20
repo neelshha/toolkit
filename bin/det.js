@@ -8,7 +8,7 @@ Usage
   det drift-lint [dir|files...]     Find hard-coded values, raw elements and motion problems
         --json  --fix  --max-warnings <n>
   det eyes-loop --url <url|file> --ref <png|html|url> [--breakpoints 375,768,1280]
-        [--threshold 0.5] [--out .design/eyes]
+        [--threshold 0.5] [--tolerance 24] [--out .design/eyes]
   det fixtures <schema file> [--type Name] [--many 1000]
                                     Write worst-case data sets (empty, one, long, many, rtl, sparse)
   det fixtures check --url <page> [--serve <dir>] [--sets ...] [--widths 320,640]
@@ -18,17 +18,17 @@ Usage
   det skill-evals [evals dir] [--agent "<command with {prompt}>"] [--runs 1]
                                     Run prompts with and without each skill and grade the results
   det skill-evals tally <votes.json>  Reveal which side won the blind votes
-  det a11y --url <page> [--serve <dir>] [--widths 375,1280] [--update-baseline]
+  det a11y --url <page> [--serve <dir>] [--widths 1280] [--update-baseline] [--no-keyboard]
                                     axe-core scan plus a keyboard pass; fails only on issues new since the baseline
-  det adoption [dir] [--min <percent>]
+  det adoption [dir] [--min <percent>] [--min-copies 3]
                                     How much UI uses system components, and repeated one-offs worth promoting
-  det motion --url <page> --actions "click:#open,hover:.card" [--serve <dir>]
+  det motion --url <page> --actions "click:#open,hover:.card" [--serve <dir>] [--no-video]
                                     Capture every animation, check timing, interrupt each halfway, check reduced motion
   det mcp [dir]                     Run the design-system MCP server on stdio (local, no account)
   det install-skills [--project] [--dir <path>] [--only a,b] [--force]
                                     Copy bundled skills to ~/.claude/skills (or this repo)
 
-Options shared by all: --root <dir> (project root, default: current directory)`;
+Most commands also take --root <dir> (project root, default: current directory)`;
 
 const [cmd, ...rest] = process.argv.slice(2);
 const args = parseArgs(rest);

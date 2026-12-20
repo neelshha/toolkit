@@ -33,7 +33,7 @@ export function renderAgentsSection(ctx, { limitTokens = 80 } = {}) {
   let shown = 0;
   for (const type of TYPE_ORDER) {
     const list = g[type];
-    if (!list?.length) continue;
+    if (!list?.length || shown >= limitTokens) continue;
     L.push(`**${TYPE_LABEL[type]}**`, '');
     for (const t of list) {
       if (shown++ >= limitTokens) break;
@@ -79,7 +79,7 @@ function upsertBlock(file, block) {
   const wrapped = `${START}\n${block}\n${END}`;
   if (content.includes(START) && content.includes(END)) {
     const re = new RegExp(`${escapeRe(START)}[\\s\\S]*?${escapeRe(END)}`);
-    return fs.writeFileSync(file, content.replace(re, wrapped)), 'updated';
+    return fs.writeFileSync(file, content.replace(re, () => wrapped)), 'updated';
   }
   fs.writeFileSync(file, (content ? content.trimEnd() + '\n\n' : '# Agent guide\n\n') + wrapped + '\n');
   return content ? 'appended to' : 'created';

@@ -45,7 +45,10 @@ function copyProject(src, dest) {
 }
 
 function runAgent(template, prompt, cwd, timeoutMs) {
-  const argv = splitCommand(template).map(a => a === '{prompt}' ? prompt : a.replace('{prompt}', prompt));
+  // The agent runs inside a temporary copy, so resolve relative script paths
+  // (e.g. "node scripts/agent.js") against the folder det was started from.
+  const argv = splitCommand(template).map(a => a.includes('{prompt}') ? a.replace('{prompt}', prompt)
+    : a.includes('/') && !path.isAbsolute(a) && fs.existsSync(a) ? path.resolve(a) : a);
   return new Promise(resolve => {
     const t0 = Date.now();
     let out = '', err = '';
@@ -204,8 +207,9 @@ function writeVote(outDir, report) {
 ${pairs.map(p => `<section class="card" style="margin-bottom:16px" data-id="${escH(p.id)}"><h2 style="margin-top:0">${escH(p.id)}</h2><div class="pair"><div><p><button type="button" data-v="A" aria-pressed="false">A</button></p>${sideHtml(p.A)}</div><div><p><button type="button" data-v="B" aria-pressed="false">B</button></p>${sideHtml(p.B)}</div></div></section>`).join('')}
 <button type="button" id="dl">Download votes.json</button> <span id="n" class="sum"></span>
 <script>
-const votes = JSON.parse(localStorage.getItem('det-votes-${escH(report.skill)}') || '{}');
-const sync = () => { document.querySelectorAll('section[data-id]').forEach(s => s.querySelectorAll('button[data-v]').forEach(b => b.setAttribute('aria-pressed', votes[s.dataset.id] === b.dataset.v))); document.getElementById('n').textContent = Object.keys(votes).length + ' of ${pairs.length} voted'; localStorage.setItem('det-votes-${escH(report.skill)}', JSON.stringify(votes)); };
+const KEY = ${JSON.stringify('det-votes-' + report.skill).replace(/</g, '\\u003c')};
+const votes = JSON.parse(localStorage.getItem(KEY) || '{}');
+const sync = () => { document.querySelectorAll('section[data-id]').forEach(s => s.querySelectorAll('button[data-v]').forEach(b => b.setAttribute('aria-pressed', votes[s.dataset.id] === b.dataset.v))); document.getElementById('n').textContent = Object.keys(votes).length + ' of ${pairs.length} voted'; localStorage.setItem(KEY, JSON.stringify(votes)); };
 document.addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (!b) return; votes[b.closest('section').dataset.id] = b.dataset.v; sync(); });
 document.getElementById('dl').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(votes, null, 2)], { type: 'application/json' })); a.download = 'votes.json'; a.click(); };
 sync();

@@ -123,16 +123,16 @@ export function lintText(text, file, ctx, opts = {}) {
       add({ line, col: m.index + 1, severity: 'error', rule: 'motion/scale-zero', ruleId: 'MO-4', message: 'Animating from scale(0) pops instead of entering. Start from 0.95 with opacity 0.' });
     if (motionCtx && (m = ln.match(/\bease-in\b(?!-out)|easeIn\b(?!Out)/)))
       add({ line, col: m.index + 1, severity: 'warning', rule: 'motion/ease-in', ruleId: 'MO-3', message: 'ease-in starts slow, so UI feels late. Use ease-out (or a custom ease-out curve token).' });
-    if (motionCtx) {
+    if (motionCtx && !/infinite/.test(ln)) {
       for (const d of ln.matchAll(/(?<![\w-])(\d+(?:\.\d+)?)(ms|s)\b/g)) {
         const val = +d[1] * (d[2] === 's' ? 1000 : 1);
-        if (val > maxMs && val < 60000) add({ line, col: d.index + 1, severity: 'warning', rule: 'motion/too-long', ruleId: 'MO-1', message: `${d[0]} is over the ${maxMs} ms UI motion cap. Fine for page-level moves; too slow for UI feedback.` });
+        if (val > maxMs && val < 60000) add({ line, col: d.index + 1, severity: 'warning', rule: 'motion/too-long', ruleId: 'MO-1', message: `${d[0]} is over the ${maxMs} ms UI motion cap. Modals, drawers, sheets and toasts may run up to 500 ms.` });
       }
       for (const d of ln.matchAll(/(?<=["'`\s])duration-(?:\[(\d+)ms\]|(\d+))\b/g)) {
         const val = +(d[1] || d[2]);
-        if (val > maxMs) add({ line, col: d.index + 1, severity: 'warning', rule: 'motion/too-long', ruleId: 'MO-1', message: `duration ${val}ms is over the ${maxMs} ms UI motion cap.` });
+        if (val > maxMs) add({ line, col: d.index + 1, severity: 'warning', rule: 'motion/too-long', ruleId: 'MO-1', message: `duration ${val}ms is over the ${maxMs} ms UI motion cap. Modals, drawers, sheets and toasts may run up to 500 ms.` });
       }
-      if ((m = ln.match(/transition(?:-property)?\s*:[^;]*\b(width|height|top|left|right|bottom|margin|padding)\b/)))
+      if ((m = ln.match(/transition(?:-property)?\s*:[^;]*(?<![\w-])(width|height|top|left|right|bottom|margin|padding)(?![\w-])/)))
         add({ line, col: m.index + 1, severity: 'warning', rule: 'motion/layout-property', ruleId: 'MO-6', message: `Animating ${m[1]} runs layout every frame. Animate transform or opacity instead.` });
     }
   });

@@ -12,7 +12,7 @@ export function serve(dir, { port = 0, delays = [] } = {}) {
   const server = http.createServer((req, res) => {
     const url = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     let file = path.join(root, url);
-    if (!file.startsWith(root)) { res.writeHead(403).end(); return; }
+    if (file !== root && !file.startsWith(root + path.sep)) { res.writeHead(403).end(); return; }
     if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
     const delay = delays.find(d => typeof d.match === 'string' ? url.includes(d.match) : d.match.test(url))?.ms || 0;
     setTimeout(() => {
