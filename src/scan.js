@@ -4,6 +4,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseColor, toHex } from './color.js';
+import { readJson, fail } from './args.js';
+
+// Files larger than this, or that look binary, are skipped: they are generated
+// bundles or assets, not source a person wrote.
+export const MAX_BYTES = 5_000_000;
+export function readText(f) {
+  let buf;
+  try { if (fs.statSync(f).size > MAX_BYTES) return null; buf = fs.readFileSync(f); } catch { return null; }
+  if (buf.subarray(0, 8000).includes(0)) return null;
+  return buf.toString('utf8').replace(/^\uFEFF/, '');
+}
+
+// "src/**/*.css" → RegExp over forward-slash relative paths.
+export const globToRe = g => new RegExp('^' + String(g).replace(/^\.\//, '').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\//g, '\u0001').replace(/\*\*/g, '\u0002').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\u0001/g, '(?:.*/)?').replace(/\u0002/g, '.*') + '$');
 
 const IGNORE = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'out', 'coverage', '.design', '.turbo', 'vendor', 'Pods']);
 
@@ -17,7 +31,12 @@ export function walk(root, exts) {
       if (IGNORE.has(e.name)) continue;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) go(p);
-      else if (!exts || exts.some(x => e.name.endsWith(x))) files.push(p);
+      else if (!exts || exts.some(x => e.name.endsWith(x))) {
+        // Only regular files (or links to them): never sockets or FIFOs, and never follow linked folders.
+        let isFile = e.isFile();
+        if (e.isSymbolicLink()) { try { isFile = fs.statSync(p).isFile(); } catch { isFile = false; } }
+        if (isFile) files.push(p);
+      }
     }
   })(root);
   return files.sort();
@@ -27,9 +46,23 @@ export const rel = (root, p) => path.relative(root, p).split(path.sep).join('/')
 
 export function loadConfig(root) {
   const p = path.join(root, 'det.config.json');
-  const defaults = { name: path.basename(path.resolve(root)), grid: 4, maxDurationMs: 300, avoid: [], ignore: [], tokenFiles: [] };
+  const defaults = { name: path.basename(path.resolve(root)) || 'project', grid: 4, maxDurationMs: 300, avoid: [], ignore: [], tokenFiles: [], componentDirs: [] };
   if (!fs.existsSync(p)) return defaults;
-  return { ...defaults, ...JSON.parse(fs.readFileSync(p, 'utf8')) };
+  const user = readJson(p, 'det.config.json');
+  if (user === null) return defaults;
+  if (typeof user !== 'object' || Array.isArray(user)) fail('det.config.json must be a JSON object, e.g. { "grid": 4 }.');
+  const c = { ...defaults, ...user };
+  const bad = (k, want) => fail(`det.config.json: "${k}" must be ${want}.`);
+  if (typeof c.name !== 'string' || !c.name.trim()) bad('name', 'a non-empty string');
+  if (c.grid === null || c.grid === false) c.grid = 0;
+  if (typeof c.grid !== 'number' || !(c.grid >= 0) || c.grid > 1000) bad('grid', 'a number of pixels (0 for no grid)');
+  if (typeof c.maxDurationMs !== 'number' || !(c.maxDurationMs > 0) || c.maxDurationMs > 60000) bad('maxDurationMs', 'a number of milliseconds above 0');
+  for (const k of ['ignore', 'tokenFiles', 'componentDirs']) {
+    if (typeof c[k] === 'string') c[k] = [c[k]];
+    if (!Array.isArray(c[k]) || !c[k].every(x => typeof x === 'string')) bad(k, 'a list of strings');
+  }
+  if (!Array.isArray(c.avoid) || !c.avoid.every(a => typeof a === 'string' || (a && typeof a.rule === 'string'))) bad('avoid', 'a list of strings or { "rule": "...", "why": "..." } objects');
+  return c;
 }
 
 /* ---------------- tokens ---------------- */
@@ -60,14 +93,15 @@ function stringifyValue(v) {
 
 function isDtcg(obj) {
   let found = false;
-  (function go(o) { if (found || !o || typeof o !== 'object') return; if ('$value' in o) { found = true; return; } Object.values(o).forEach(go); })(obj);
+  (function go(o, d) { if (found || !o || typeof o !== 'object' || d > 64) return; if ('$value' in o) { found = true; return; } Object.values(o).forEach(v => go(v, d + 1)); })(obj, 0);
   return found;
 }
 
 function readDtcg(obj, source) {
   const out = [];
   (function go(o, trail, inheritedType) {
-    const type = o.$type || inheritedType;
+    if (trail.length > 64) return;
+    const type = typeof o.$type === 'string' ? o.$type : inheritedType;
     if ('$value' in o) {
       out.push({ name: trail.join('.'), raw: o.$value, value: stringifyValue(o.$value), type, description: o.$description, source });
       return;
@@ -77,12 +111,19 @@ function readDtcg(obj, source) {
   return out;
 }
 
+// Line number of each match, counted incrementally (no re-scanning from the top).
+export function lineCounter(text) {
+  let pos = 0, line = 1;
+  return idx => { for (; pos < idx; pos++) if (text.charCodeAt(pos) === 10) line++; return line; };
+}
+
 function readCssVars(text, source) {
   const out = [];
   const re = /(--[\w-]+)\s*:\s*([^;}{]+)[;}]/g;
+  const lineAt = lineCounter(text);
   let m;
   while ((m = re.exec(text))) {
-    const line = text.slice(0, m.index).split('\n').length;
+    const line = lineAt(m.index);
     out.push({ name: m[1].slice(2).replace(/-/g, '.'), cssVar: m[1], value: m[2].trim(), source: `${source}:${line}` });
   }
   return out;
@@ -94,30 +135,34 @@ export function scanTokens(root, config = loadConfig(root)) {
     ? config.tokenFiles.map(f => path.join(root, f))
     : walk(root, ['.json']).filter(f => /tokens?|design|theme/i.test(rel(root, f)) && !/package(-lock)?\.json$|tsconfig|\.design\//.test(f));
   for (const f of jsonFiles) {
+    if (config.tokenFiles.length && !fs.existsSync(f)) fail(`det.config.json lists a token file that does not exist: ${rel(root, f)}`);
+    const text = readText(f);
+    if (text === null) continue;
     try {
-      const obj = JSON.parse(fs.readFileSync(f, 'utf8'));
+      const obj = JSON.parse(text);
       if (isDtcg(obj)) tokens.push(...readDtcg(obj, rel(root, f)));
     } catch { /* not JSON tokens */ }
   }
   const cssFiles = walk(root, ['.css', '.scss']);
   const cssTokens = [];
-  for (const f of cssFiles) cssTokens.push(...readCssVars(fs.readFileSync(f, 'utf8'), rel(root, f)));
+  for (const f of cssFiles) { const t = readText(f); if (t !== null) cssTokens.push(...readCssVars(t, rel(root, f))); }
 
   // Merge: a CSS var with the same dotted name as a DTCG token gives that token its cssVar.
   const byName = new Map(tokens.map(t => [t.name, t]));
+  const byDashed = new Map(tokens.map(t => [t.name.replace(/\./g, '-'), t]));
   for (const c of cssTokens) {
-    const hit = byName.get(c.name) || [...byName.values()].find(t => t.name.replace(/\./g, '-') === c.cssVar.slice(2));
+    const hit = byName.get(c.name) || byDashed.get(c.cssVar.slice(2));
     if (hit) { hit.cssVar ??= c.cssVar; continue; }
     if (!byName.has(c.name)) { byName.set(c.name, c); tokens.push(c); }
   }
   // Default CSS var name for DTCG tokens without one.
-  for (const t of tokens) t.cssVar ??= '--' + t.name.replace(/\./g, '-');
+  for (const t of tokens) t.cssVar ??= '--' + t.name.replace(/\./g, '-').replace(/[^\w-]/g, '-');
 
   // Resolve aliases: {color.accent} in DTCG, var(--x) in CSS.
   const lookup = new Map();
   for (const t of tokens) { lookup.set(t.name, t); lookup.set(t.cssVar, t); }
   const resolve = (t, seen = new Set()) => {
-    const v = t.value;
+    const v = String(t.value ?? '');
     const alias = v.match(/^\{([^}]+)\}$/)?.[1] ?? v.match(/^var\((--[\w-]+)\)$/)?.[1];
     if (!alias) return v;
     const target = lookup.get(alias);
@@ -174,9 +219,10 @@ export function scanComponents(root, config = loadConfig(root)) {
   const comps = [];
   for (const f of files) {
     const r = rel(root, f);
-    if (!/(^|\/)(components?|ui|design-system|ds)\//i.test(r) && !(config.componentDirs || []).some(d => r.startsWith(d))) continue;
+    if (!/(^|\/)(components?|ui|design-system|ds)\//i.test(r) && !config.componentDirs.some(d => r.startsWith(d.replace(/^\.\//, '')))) continue;
     if (/\.(test|spec|stories)\./.test(r)) continue;
-    const text = fs.readFileSync(f, 'utf8');
+    const text = readText(f);
+    if (text === null) continue;
     const base = path.basename(f).replace(/\.\w+$/, '');
     const names = new Set();
     for (const m of text.matchAll(/export\s+(?:default\s+)?(?:function|const)\s+([A-Z]\w*)/g)) names.add(m[1]);
@@ -186,7 +232,7 @@ export function scanComponents(root, config = loadConfig(root)) {
   }
   // Count usages in app code.
   const appFiles = walk(root, ['.tsx', '.jsx', '.vue', '.svelte', '.swift', '.html']);
-  const texts = appFiles.map(f => [rel(root, f), fs.readFileSync(f, 'utf8')]);
+  const texts = appFiles.map(f => [rel(root, f), readText(f) ?? '']);
   for (const c of comps) {
     const re = new RegExp(`<${c.name}[\\s/>]|\\b${c.name}\\s*\\(`, 'g');
     for (const [r, t] of texts) if (r !== c.file) c.usages += (t.match(re) || []).length;

@@ -28,10 +28,25 @@ Usage
   det install-skills [--project] [--dir <path>] [--only a,b] [--force]
                                     Copy bundled skills to ~/.claude/skills (or this repo)
 
-Most commands also take --root <dir> (project root, default: current directory)`;
+Most commands also take --root <dir> (project root, default: current directory) and --json.
+Set DET_DEBUG=1 to see full errors.`;
+
+// Output piped into `head` or a closed pager is not an error.
+for (const s of [process.stdout, process.stderr]) s.on('error', e => { if (e.code === 'EPIPE') process.exit(0); });
+process.on('SIGINT', () => { process.stderr.write('\nStopped.\n'); process.exit(130); });
 
 const [cmd, ...rest] = process.argv.slice(2);
-const args = parseArgs(rest);
+let args;
+const die = (err) => {
+  const msg = String(err?.message ?? err).split('\n')[0].replace(/\x1b\[[0-9;]*m/g, '');
+  console.error(`det ${cmd}: ${msg}`);
+  if (process.env.DET_DEBUG && err?.stack) console.error(err.stack);
+  else if (err?.name !== 'UsageError') console.error('(Set DET_DEBUG=1 for the full error.)');
+  process.exit(2);
+};
+process.on('uncaughtException', die);
+process.on('unhandledRejection', die);
+try { args = parseArgs(rest); } catch (e) { die(e); }
 const run = {
   'context-pack': () => import('../src/context-pack.js').then(m => m.main(args)),
   'drift-lint': () => import('../src/drift-lint.js').then(m => m.main(args)),
@@ -45,5 +60,12 @@ const run = {
   'mcp': () => import('../src/mcp-server.js').then(m => m.main(args)),
   'install-skills': () => import('../src/install-skills.js').then(m => m.main(args)),
 }[cmd];
-if (!run) { console.log(HELP); process.exit(cmd && !['-h', '--help', 'help'].includes(cmd) ? 2 : 0); }
-run().then(code => process.exit(code ?? 0), err => { console.error(`det ${cmd}: ${err.message}`); process.exit(2); });
+if (!run || args.help || args._[0] === 'help') {
+  console.log(HELP);
+  process.exit(!run && cmd && !['-h', '--help', 'help'].includes(cmd) ? 2 : 0);
+}
+run().then(code => {
+  process.exitCode = code ?? 0;
+  // Let stdout drain before exiting (large --json output into a pipe).
+  if (process.stdout.writableLength) process.stdout.once('drain', () => process.exit(process.exitCode)); else process.exit(process.exitCode);
+}, die);

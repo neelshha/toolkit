@@ -7,26 +7,32 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createRequire } from 'node:module';
+import { UsageError, fail, str, num, nums } from './args.js';
+import { launch, open, contextDefaults, isHtml } from './browser.js';
 
-const require = createRequire(import.meta.url);
+// Taller pages are compared over their first MAX_H pixels: canvases have size
+// limits, and a diff over a 70,000px page would take minutes and say little.
+const MAX_H = 12000, MAX_W = 4000;
 const STYLE_PROPS = ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopLeftRadius', 'backgroundColor', 'color', 'fontSize', 'fontWeight', 'lineHeight', 'gap', 'borderTopWidth', 'borderTopColor', 'boxShadow'];
 
 const toUrl = s => /^[a-z]+:\/\//i.test(s) ? s : pathToFileURL(path.resolve(s)).href;
 const isImage = s => /\.(png|jpe?g|webp)$/i.test(s);
 
-async function loadPlaywright() {
-  try { return require('playwright'); } catch { }
-  try { return await import('playwright'); } catch { }
-  throw new Error('Playwright is not installed. Run: npm i -g playwright && npx playwright install chromium');
-}
-
 async function snapshot(page, url, width, height) {
   await page.setViewportSize({ width, height });
-  await page.goto(url, { waitUntil: 'networkidle' });
-  await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}' });
-  await page.evaluate(() => document.fonts?.ready);
-  const png = await page.screenshot({ fullPage: true });
+  await open(page, url);
+  if (!(await isHtml(page))) throw new UsageError(`${url} is not an HTML page, so it cannot be compared.`);
+  try {
+    await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}' });
+    await Promise.race([page.evaluate(() => document.fonts?.ready.then(() => 0)), new Promise(r => setTimeout(r, 5000))]);
+  } catch (e) {
+    if (/context was destroyed|navigat/i.test(e.message)) throw new UsageError(`${url} navigated away after loading (a redirect or reload). Point at the final page.`);
+    throw e;
+  }
+  const full = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0)).catch(() => height);
+  const png = full > MAX_H
+    ? await page.screenshot({ clip: { x: 0, y: 0, width, height: MAX_H }, fullPage: true })
+    : await page.screenshot({ fullPage: true });
   const styles = await page.evaluate((props) => [...document.querySelectorAll('[data-eyes]')].map(el => {
     const cs = getComputedStyle(el), r = el.getBoundingClientRect();
     return { name: el.dataset.eyes, box: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }, style: Object.fromEntries(props.map(p => [p, cs[p]])) };
@@ -37,10 +43,10 @@ async function snapshot(page, url, width, height) {
 // Pixel diff in a blank page's canvas. Returns mismatch %, diff PNG and region boxes.
 async function pixelDiff(page, a, b, tolerance) {
   await page.setContent('<html><body></body></html>');
-  const res = await page.evaluate(async ({ a, b, tolerance }) => {
-    const load = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = src; });
-    const [ia, ib] = await Promise.all([load(a), load(b)]);
-    const w = Math.max(ia.width, ib.width), h = Math.max(ia.height, ib.height);
+  const res = await page.evaluate(async ({ a, b, tolerance, maxW, maxH }) => {
+    const load = (src, which) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error(`BADIMAGE:${which}`)); i.src = src; });
+    const [ia, ib] = await Promise.all([load(a, 'reference'), load(b, 'build')]);
+    const w = Math.max(1, Math.min(maxW, Math.max(ia.width, ib.width))), h = Math.max(1, Math.min(maxH, Math.max(ia.height, ib.height)));
     const get = img => { const c = new OffscreenCanvas(w, h), x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(img, 0, 0); return x.getImageData(0, 0, w, h); };
     const da = get(ia), db = get(ib);
     const out = new OffscreenCanvas(w, h), ox = out.getContext('2d'), od = ox.createImageData(w, h);
@@ -74,7 +80,11 @@ async function pixelDiff(page, a, b, tolerance) {
     const buf = new Uint8Array(await blob.arrayBuffer());
     let bin = ''; for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode(...buf.subarray(i, i + 32768));
     return { width: w, height: h, sizeA: [ia.width, ia.height], sizeB: [ib.width, ib.height], mismatch: diff / (w * h) * 100, regions: regions.sort((p, q) => q.pixels - p.pixels).slice(0, 12), diffPng: btoa(bin) };
-  }, { a, b, tolerance });
+  }, { a, b, tolerance, maxW: MAX_W, maxH: MAX_H }).catch(e => {
+    const which = e.message.match(/BADIMAGE:(\w+)/)?.[1];
+    if (which) throw new UsageError(`The ${which} image could not be decoded. Is it a valid PNG, JPEG or WebP file?`);
+    throw e;
+  });
   return { ...res, diffPng: Buffer.from(res.diffPng, 'base64') };
 }
 
@@ -109,14 +119,16 @@ function compareStyles(build, ref) {
 // Name the token behind each reference value, so the fix is "use space.4", not "use 16px".
 async function annotateTokens(deltas, root) {
   const p = path.join(root, '.design/context.json');
-  if (!fs.existsSync(p)) return deltas;
-  const ctx = JSON.parse(fs.readFileSync(p, 'utf8'));
+  let ctx;
+  try { ctx = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return deltas; }
+  if (!ctx || !Array.isArray(ctx.tokens)) return deltas;
   const { resolveToken } = await import('./mcp-server.js');
   const kind = prop => /padding|gap/.test(prop) ? 'space|spacing|gap' : /radius/.test(prop) ? 'radius' : undefined;
   for (const d of deltas) {
     if (!d.reference) continue;
     const v = d.reference.replace(/^rgba?\((\d+), (\d+), (\d+)\)$/, (_, r, g, b) => '#' + [r, g, b].map(n => (+n).toString(16).padStart(2, '0')).join(''));
-    const t = resolveToken(ctx, v, kind(d.property || ''))[0];
+    let t;
+    try { t = resolveToken(ctx, v, kind(d.property || ''))[0]; } catch { continue; }
     if (t?.exact) d.token = t.token;
   }
   return deltas;
@@ -142,23 +154,30 @@ ${b.regions.length ? `<table><thead><tr><th>Region</th><th>Box (x, y, w, h)</th>
 }
 
 export async function run({ url, ref, breakpoints = [375, 768, 1280], height = 900, threshold = 0.5, tolerance = 24, out = '.design/eyes', root = '.' }) {
-  if (!url || !ref) throw new Error('Need --url <page> and --ref <png|html|url>.');
-  const { chromium } = await loadPlaywright();
+  if (!url || !ref) fail('Need --url <page> and --ref <png|html|url>.');
   fs.mkdirSync(out, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await launch();
   const report = { url, ref, threshold, createdAt: new Date().toISOString(), breakpoints: [] };
   try {
-    const ctx = await browser.newContext({ deviceScaleFactor: 1, reducedMotion: 'reduce' });
+    const ctx = await browser.newContext({ ...contextDefaults, deviceScaleFactor: 1, reducedMotion: 'reduce' });
     const page = await ctx.newPage();
     for (const width of breakpoints) {
       const build = await snapshot(page, toUrl(url), width, height);
       let refPng, refStyles = null;
       if (isImage(ref)) {
-        const p = ref.replace('{w}', width);
-        if (!fs.existsSync(p)) throw new Error(`Reference image not found: ${p}`);
-        refPng = fs.readFileSync(p);
+        const p = ref.replaceAll('{w}', width);
+        if (/^https?:\/\//i.test(p)) {
+          const r = await ctx.request.get(p, { timeout: 30000 }).catch(e => fail(`Could not download the reference image ${p}: ${e.message.split('\n')[0]}`));
+          if (!r.ok()) fail(`Reference image ${p} returned HTTP ${r.status()}.`);
+          refPng = await r.body();
+        } else {
+          let st; try { st = fs.statSync(p); } catch { fail(`Reference image not found: ${p}`); }
+          if (!st.isFile()) fail(`Reference image is not a file: ${p}`);
+          if (st.size > 50e6) fail(`Reference image is larger than 50 MB: ${p}`);
+          refPng = fs.readFileSync(p);
+        }
       } else {
-        const r = await snapshot(page, toUrl(ref.replace('{w}', width)), width, height);
+        const r = await snapshot(page, toUrl(ref.replaceAll('{w}', width)), width, height);
         refPng = r.png; refStyles = r.styles;
       }
       const d = await pixelDiff(page, `data:image/png;base64,${refPng.toString('base64')}`, `data:image/png;base64,${build.png.toString('base64')}`, tolerance);
@@ -178,14 +197,24 @@ export async function run({ url, ref, breakpoints = [375, 768, 1280], height = 9
 }
 
 export async function main(args) {
+  const url = str(args, 'url', { required: true, hint: '<page: URL or local .html file>' });
+  const ref = str(args, 'ref', { required: true, hint: '<reference: .png (use {w} per breakpoint), .html or URL>' });
+  for (const [flag, v] of [['url', url], ['ref', ref]]) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) {
+      let ok = false; try { ok = ['http:', 'https:', 'file:'].includes(new URL(v.replaceAll('{w}', '0')).protocol); } catch { }
+      if (!ok) fail(`--${flag} "${v}" is not a valid http, https or file URL.`);
+    } else if (!(flag === 'ref' && v.includes('{w}')) && !fs.existsSync(path.resolve(v))) fail(`--${flag}: file not found: ${v}`);
+  }
+  const root = str(args, 'root') || '.';
+  if (!fs.existsSync(root)) fail(`Project folder not found: ${root}`);
   const report = await run({
-    url: args.url, ref: args.ref,
-    breakpoints: args.breakpoints ? String(args.breakpoints).split(',').map(Number) : undefined,
-    threshold: args.threshold !== undefined ? +args.threshold : undefined,
-    tolerance: args.tolerance !== undefined ? +args.tolerance : undefined,
-    height: args.height ? +args.height : undefined,
-    out: args.out,
-    root: args.root || '.',
+    url, ref,
+    breakpoints: nums(args, 'breakpoints', { min: 200, max: MAX_W, maxItems: 10 }),
+    threshold: num(args, 'threshold', { min: 0, max: 100 }),
+    tolerance: num(args, 'tolerance', { min: 0, max: 255 }),
+    height: num(args, 'height', { min: 200, max: 4000, int: true }),
+    out: str(args, 'out'),
+    root,
   });
   if (args.json) console.log(JSON.stringify(report, null, 2));
   else {

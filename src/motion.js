@@ -6,22 +6,37 @@
 // at quarter speed so a person can judge the feel.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { withTarget } from './serve.js';
 import { loadConfig } from './scan.js';
+import { UsageError, fail, str, num, urlList } from './args.js';
+import { launch, open, contextDefaults, isHtml } from './browser.js';
 
-const require = createRequire(import.meta.url);
+const MAX_ACTIONS = 30, MAX_WAIT = 30000;
 const LAYOUT = /^(width|height|top|left|right|bottom|inset.*|margin.*|padding.*|min-.*|max-.*|flex-basis|gap|grid-template.*)$/;
 const MOVES = /^(transform|translate|scale|rotate|offset.*)$/;
 
 // "click:#open~press:Escape" = click #open, and to undo it press Escape.
+// Write \, or \~ for a literal comma or tilde inside a selector.
 export function parseActions(s) {
-  return String(s || '').split(',').map(x => x.trim()).filter(Boolean).map(raw => {
-    const [fwd, rev] = raw.split('~');
-    const step = str => { const i = str.indexOf(':'); return { type: str.slice(0, i).trim(), arg: str.slice(i + 1).trim() }; };
-    const a = step(fwd);
-    if (!['click', 'hover', 'press', 'focus', 'wait'].includes(a.type)) throw new Error(`Unknown action "${fwd}". Use click:, hover:, press:, focus: or wait:.`);
-    return { raw, ...a, reverse: rev ? step(rev) : null };
+  const split = (text, sep) => { const out = []; let cur = ''; for (let i = 0; i < text.length; i++) { if (text[i] === '\\' && (text[i + 1] === ',' || text[i + 1] === '~' || text[i + 1] === '\\')) { cur += '\\' + text[++i]; continue; } if (text[i] === sep) { out.push(cur); cur = ''; } else cur += text[i]; } out.push(cur); return out; };
+  const unescape = t => t.replace(/\\([,~\\])/g, '$1');
+  const list = split(String(s || ''), ',').map(x => x.trim()).filter(Boolean);
+  if (!list.length) throw new UsageError('--actions is empty. Example: "click:#menu-btn,hover:.card".');
+  if (list.length > MAX_ACTIONS) throw new UsageError(`--actions takes at most ${MAX_ACTIONS} actions.`);
+  return list.map(raw => {
+    const parts = split(raw, '~');
+    if (parts.length > 2) throw new UsageError(`"${unescape(raw)}" has more than one ~. Use one: action~undo (write \\~ for a literal tilde).`);
+    const step = (str, undo) => {
+      const i = str.indexOf(':');
+      const type = (i < 0 ? str : str.slice(0, i)).trim(), arg = i < 0 ? '' : unescape(str.slice(i + 1).trim());
+      const allowed = undo ? ['click', 'hover', 'press', 'focus', 'wait', 'unhover', 'blur'] : ['click', 'hover', 'press', 'focus', 'wait'];
+      if (!allowed.includes(type)) throw new UsageError(`Unknown action "${unescape(str)}". Use click:, hover:, press:, focus: or wait:${undo ? ' (or unhover / blur to undo)' : ''}.`);
+      if (['click', 'hover', 'press', 'focus'].includes(type) && !arg) throw new UsageError(`"${unescape(str)}" needs a ${type === 'press' ? 'key, e.g. press:Escape' : `selector, e.g. ${type}:#menu-btn`}.`);
+      if (type === 'wait') { const ms = Number(arg); if (!arg || !Number.isFinite(ms) || ms < 0 || ms > MAX_WAIT) throw new UsageError(`"${unescape(str)}": wait takes milliseconds from 0 to ${MAX_WAIT}.`); }
+      return { type, arg };
+    };
+    const a = step(parts[0], false);
+    return { raw: unescape(raw), ...a, reverse: parts[1] !== undefined ? step(parts[1], true) : null };
   });
 }
 
@@ -95,14 +110,27 @@ function rulesFor(a, maxMs) {
 async function runAction(page, a, { reverse = false } = {}) {
   const step = reverse ? (a.reverse || defaultReverse(a)) : a;
   if (!step) return;
-  switch (step.type) {
-    case 'click': await page.evaluate(sel => { const el = document.querySelector(sel); if (!el) throw new Error(`No element matches ${sel}`); el.click(); }, step.arg); break;
-    case 'hover': await page.hover(step.arg, { force: true, timeout: 5000 }); break;
-    case 'unhover': await page.mouse.move(1, 1); break;
-    case 'press': await page.keyboard.press(step.arg); break;
-    case 'focus': await page.focus(step.arg); break;
-    case 'blur': await page.evaluate(() => document.activeElement?.blur()); break;
-    case 'wait': await page.waitForTimeout(+step.arg || 0); break;
+  const label = `${step.type}${step.arg ? ':' + step.arg : ''}`;
+  try {
+    switch (step.type) {
+      case 'click': await page.evaluate(sel => {
+        let el; try { el = document.querySelector(sel); } catch { throw new Error(`BADSEL`); }
+        if (!el) throw new Error('NOMATCH');
+        el.click();
+      }, step.arg); break;
+      case 'hover': await page.hover(step.arg, { force: true, timeout: 5000 }); break;
+      case 'unhover': await page.mouse.move(1, 1); break;
+      case 'press': await page.keyboard.press(step.arg); break;
+      case 'focus': await page.focus(step.arg, { timeout: 5000 }); break;
+      case 'blur': await page.evaluate(() => document.activeElement?.blur()); break;
+      case 'wait': await page.waitForTimeout(Math.min(MAX_WAIT, +step.arg || 0)); break;
+    }
+  } catch (e) {
+    const m = e.message || '';
+    if (/BADSEL|is not a valid selector|Unexpected token|SyntaxError/.test(m)) throw new UsageError(`"${label}": not a valid CSS selector.`);
+    if (/NOMATCH|Timeout|waiting for/i.test(m)) throw new UsageError(`"${label}": no element matches ${step.arg} (or it never became visible).`);
+    if (/Unknown key/i.test(m)) throw new UsageError(`"${label}": unknown key. Use names like Escape, Enter, Tab, ArrowDown or a single character.`);
+    throw e;
   }
 }
 const defaultReverse = a => ({ click: a, press: a, hover: { type: 'unhover', arg: '' }, focus: { type: 'blur', arg: '' } })[a.type] || null;
@@ -123,11 +151,14 @@ async function capture(page, a) {
 }
 
 async function fresh(browser, url, opts = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...opts });
+  const ctx = await browser.newContext({ ...contextDefaults, viewport: { width: 1280, height: 800 }, ...opts });
   const page = await ctx.newPage();
   await page.addInitScript(INIT);
   await page.addInitScript(SAMPLE);
-  await page.goto(url, { waitUntil: 'load' });
+  try {
+    await open(page, url, { idleMs: 2000 });
+    if (!(await isHtml(page))) throw new UsageError(`${url} is not an HTML page, so there is nothing to animate.`);
+  } catch (e) { await ctx.close().catch(() => {}); throw e; }
   await settle(page);
   return { ctx, page };
 }
@@ -223,10 +254,10 @@ async function frames(browser, url, actions, cpu) {
 
 // One video of every action and its undo, at quarter speed.
 async function video(browser, url, actions, out) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, recordVideo: { dir: out, size: { width: 1280, height: 800 } } });
+  const ctx = await browser.newContext({ ...contextDefaults, viewport: { width: 1280, height: 800 }, recordVideo: { dir: out, size: { width: 1280, height: 800 } } });
   const page = await ctx.newPage();
   await page.addInitScript(INIT);
-  await page.goto(url, { waitUntil: 'load' });
+  await open(page, url, { idleMs: 2000 });
   const cdp = await ctx.newCDPSession(page);
   await cdp.send('Animation.enable');
   await cdp.send('Animation.setPlaybackRate', { playbackRate: 0.25 });
@@ -247,12 +278,18 @@ async function video(browser, url, actions, out) {
 }
 
 export async function run({ url, actions, maxMs = 300, out = '.design/motion', cpu = 4, record = true }) {
-  const { chromium } = require('playwright');
   fs.mkdirSync(out, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await launch();
   const steps = [];
   let reducedMotion = [], frameTiming = [], file = null;
   try {
+    await passes();
+  } catch (e) {
+    // An action that loads another page destroys what was being measured.
+    if (/context was destroyed|navigat|Target page, context or browser has been closed|frame was detached/i.test(e.message)) throw new UsageError('An action navigated to another page (a link or form submit). Motion Inspector measures animations on one page: pick actions that stay on it.');
+    throw e;
+  } finally { await browser.close(); }
+  async function passes() {
     // Pass 1: what runs, and does it follow the rules.
     const { ctx, page } = await fresh(browser, url);
     try {
@@ -276,7 +313,7 @@ export async function run({ url, actions, maxMs = 300, out = '.design/motion', c
     reducedMotion = await reduced(browser, url, actions);
     frameTiming = await frames(browser, url, actions, cpu);
     if (record) file = await video(browser, url, actions, out);
-  } finally { await browser.close(); }
+  }
 
   for (const r of reducedMotion) {
     const step = steps.find(s => s.action === r.action);
@@ -316,17 +353,19 @@ ${s.animations.length ? `<table><thead><tr><th>Element</th><th>Kind</th><th>Prop
 }
 
 export async function main(args) {
-  if (!args.url) throw new Error('Need --url <page> (add --serve <dir> to serve a folder).');
-  if (!args.actions) throw new Error('Need --actions, e.g. "click:#menu-btn,hover:.card". Add ~ for a custom undo: "click:#open~press:Escape".');
-  const actions = parseActions(args.actions);
-  const config = loadConfig(args.root || '.');
-  const report = await withTarget(args, url => run({
-    url, actions,
-    maxMs: args['max-ms'] !== undefined ? +args['max-ms'] : config.maxDurationMs,
-    out: args.out,
-    cpu: args.cpu !== undefined ? +args.cpu : undefined,
+  const urls = urlList(args, { serve: !!args.serve });
+  if (urls.length > 1) fail('motion takes one --url at a time.');
+  const actions = parseActions(str(args, 'actions', { required: true, hint: '"click:#menu-btn,hover:.card" (add ~ for a custom undo: "click:#open~press:Escape")' }));
+  const root = str(args, 'root') || '.';
+  if (!fs.existsSync(root)) fail(`Project folder not found: ${root}`);
+  const config = loadConfig(root);
+  const opts = {
+    maxMs: num(args, 'max-ms', { def: config.maxDurationMs, min: 1, max: 10000 }),
+    out: str(args, 'out'),
+    cpu: num(args, 'cpu', { min: 1, max: 20 }),
     record: !args['no-video'],
-  }));
+  };
+  const report = await withTarget({ ...args, url: urls[0] }, url => run({ url, actions, ...opts }));
   if (args.json) { console.log(JSON.stringify(report, null, 2)); return report.passed ? 0 : 1; }
   for (const s of report.steps) {
     const it = s.interrupt?.tested ? (s.interrupt.jumps.length ? '  [jumps when interrupted]' : '  [smooth when interrupted]') : '';

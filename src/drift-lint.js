@@ -3,7 +3,8 @@
 // nearest token, so findings are explainable and false alarms stay rare.
 import fs from 'node:fs';
 import path from 'node:path';
-import { walk, rel, loadConfig } from './scan.js';
+import { walk, rel, loadConfig, readText, globToRe } from './scan.js';
+import { num, fail } from './args.js';
 import { buildContext } from './context-pack.js';
 import { resolveToken } from './mcp-server.js';
 
@@ -15,7 +16,13 @@ const TW_SPACE = 'p|px|py|pt|pr|pb|pl|ps|pe|m|mx|my|mt|mr|mb|ml|ms|me|gap|gap-x|
 
 function loadCtx(root) {
   const p = path.join(root, '.design/context.json');
-  return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : buildContext(root);
+  if (!fs.existsSync(p)) return buildContext(root);
+  try {
+    const c = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (c && Array.isArray(c.tokens) && Array.isArray(c.components)) return c;
+  } catch { }
+  console.error('Note: .design/context.json is unreadable or out of date; rebuilding it in memory. Run det context-pack to refresh it.');
+  return buildContext(root);
 }
 
 export function lintText(text, file, ctx, opts = {}) {
@@ -54,6 +61,8 @@ export function lintText(text, file, ctx, opts = {}) {
         : /(?<=['"`[(:,\s])(#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})|rgba?\([\d\s.,%/]+\)|hsla?\([\d\s.,%/deg]+\))(?=['"`\]);,\s]|$)/g;
       for (const m of ln.matchAll(colorRe)) {
         const raw = m[1];
+        // A custom-property definition is a token, even when several share one minified line.
+        if (isCss && /--[\w-]+\s*:[^;{}]*$/.test(ln.slice(Math.max(0, m.index - 300), m.index))) continue;
         if (/^#/.test(raw) && ![4, 5, 7, 9].includes(raw.length)) continue;
         if (!isCss && /^#/.test(raw)) {
           const before = ln.slice(0, m.index);
@@ -143,14 +152,15 @@ export function lintFiles(root, files, ctx) {
   const results = [];
   let good = 0, animates = null, hasReduced = false;
   for (const f of files) {
-    const text = fs.readFileSync(f, 'utf8');
+    const text = readText(f);
+    if (text === null) continue; // binary or over the size limit
     const r = lintText(text, rel(root, f), ctx);
     results.push(...r.findings); good += r.good;
     if (/prefers-reduced-motion|useReducedMotion|reducedMotion/i.test(text)) hasReduced = true;
     if (!animates) { const i = text.search(/@keyframes|transition\s*:|animation\s*:|<motion\.|\banimate\s*=|withAnimation/); if (i >= 0) animates = { file: rel(root, f), line: text.slice(0, i).split('\n').length }; }
   }
   // Reduced motion may be handled globally in a CSS file outside the linted set.
-  if (animates && !hasReduced) hasReduced = walk(root, ['.css', '.scss']).some(f => /prefers-reduced-motion/.test(fs.readFileSync(f, 'utf8')));
+  if (animates && !hasReduced) hasReduced = walk(root, ['.css', '.scss']).some(f => /prefers-reduced-motion/.test(readText(f) || ''));
   if (animates && !hasReduced) results.push({ file: animates.file, line: animates.line, col: 1, severity: 'warning', rule: 'motion/no-reduced-motion', ruleId: 'MO-5', message: 'This project animates but never checks prefers-reduced-motion.' });
   const bad = results.filter(r => /^(color|space|radius|component)\//.test(r.rule)).length;
   return { findings: results, summary: { files: files.length, errors: results.filter(r => r.severity === 'error').length, warnings: results.filter(r => r.severity === 'warning').length, fixable: results.filter(r => r.fix).length, adherence: good + bad ? Math.round(good / (good + bad) * 100) : 100 } };
@@ -162,10 +172,12 @@ export function applyFixes(root, findings) {
   let n = 0;
   for (const [file, fixes] of Object.entries(byFile)) {
     const p = path.join(root, file);
-    const lines = fs.readFileSync(p, 'utf8').split('\n');
+    const lines = (readText(p) ?? '').split('\n');
+    if (lines.length === 1 && !lines[0]) continue;
     fixes.sort((a, b) => b.line - a.line || b.col - a.col);
     for (const fx of fixes) {
       const ln = lines[fx.line - 1];
+      if (ln === undefined) continue;
       const at = ln.indexOf(fx.from, Math.max(0, fx.col - 1));
       const idx = at >= 0 ? at : ln.indexOf(fx.from);
       if (idx < 0) continue;
@@ -180,15 +192,26 @@ export function applyFixes(root, findings) {
 const C = process.stdout.isTTY ? { red: s => `\x1b[31m${s}\x1b[0m`, yellow: s => `\x1b[33m${s}\x1b[0m`, dim: s => `\x1b[2m${s}\x1b[0m`, bold: s => `\x1b[1m${s}\x1b[0m`, green: s => `\x1b[32m${s}\x1b[0m` } : { red: s => s, yellow: s => s, dim: s => s, bold: s => s, green: s => s };
 
 export async function main(args) {
-  const root = path.resolve(args.root || (args._.length === 1 && fs.statSync(args._[0]).isDirectory() ? args._[0] : '.'));
+  const maxW = num(args, 'max-warnings', { def: Infinity, min: 0, int: true });
+  const positional = args._.map(String);
+  for (const p of positional) if (!fs.existsSync(p)) fail(`Not found: ${p}`);
+  const oneDir = positional.length === 1 && fs.statSync(positional[0]).isDirectory();
+  if (positional.length > 1 && positional.some(p => fs.statSync(p).isDirectory())) fail('Give one folder, or a list of files, not both.');
+  const rootArg = args.root === true ? fail('--root needs a folder.') : args.root;
+  const root = path.resolve(rootArg || (oneDir ? positional[0] : '.'));
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) fail(`Folder not found: ${rootArg}`);
   const config = loadConfig(root);
   const ctx = loadCtx(root);
-  const tokenSources = new Set(ctx.tokens.map(t => (t.source || '').split(':')[0]));
-  const ignore = (config.ignore || []).map(g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*') + '$'));
-  let files = args._.length && !(args._.length === 1 && fs.statSync(args._[0]).isDirectory())
-    ? args._.map(f => path.resolve(f)).filter(f => EXTS.includes(path.extname(f)))
-    : walk(root, EXTS);
-  files = files.filter(f => { const r = rel(root, f); return !ignore.some(re => re.test(r)) && !/(^|\/)(\.design|test|tests|__tests__)\//.test(r) && !/\.(test|spec|config)\.[jt]sx?$/.test(r) && !(tokenSources.has(r) && /\.(css|scss)$/.test(r) && isTokenOnlyCss(f)); });
+  const tokenSources = new Set(ctx.tokens.map(t => String(t.source || '').split(':')[0]));
+  const ignore = config.ignore.map(globToRe);
+  let files;
+  if (positional.length && !oneDir) {
+    files = positional.map(f => path.resolve(f));
+    const skipped = files.filter(f => !EXTS.includes(path.extname(f)));
+    if (skipped.length && !args.json) console.error(`Skipping ${skipped.length} file${skipped.length === 1 ? '' : 's'} drift-lint does not read (${EXTS.join(' ')}): ${skipped.map(f => path.relative('.', f)).join(', ')}`);
+    files = files.filter(f => EXTS.includes(path.extname(f)));
+  } else files = walk(root, EXTS);
+  files = files.filter(f => { const r = rel(root, f); return !ignore.some(re => re.test(r)) && !/(^|\/)(\.design|test|tests|__tests__)\//.test(r) && !/\.(test|spec|config)\.[jt]sx?$/.test(r) && !/\.min\.(css|js)$/.test(r) && !(tokenSources.has(r) && /\.(css|scss)$/.test(r) && isTokenOnlyCss(f)); });
   let { findings, summary } = lintFiles(root, files, ctx);
   if (args.fix) {
     const n = applyFixes(root, findings);
@@ -211,12 +234,11 @@ export async function main(args) {
     const line = `${s.errors} error${s.errors === 1 ? '' : 's'}, ${s.warnings} warning${s.warnings === 1 ? '' : 's'} in ${s.files} files · ${s.fixable} fixable with --fix · design-system adherence ${s.adherence}%${s.fixed ? ` · fixed ${s.fixed}` : ''}`;
     console.log(s.errors ? C.red(line) : s.warnings ? C.yellow(line) : C.green(line));
   }
-  const maxW = args['max-warnings'] !== undefined ? +args['max-warnings'] : Infinity;
   return summary.errors > 0 || summary.warnings > maxW ? 1 : 0;
 }
 
 // A CSS file that only defines custom properties is a token file: skip it.
 function isTokenOnlyCss(f) {
-  const t = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const t = (readText(f) ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
   return t.split(/[;{}]/).map(s => s.trim()).filter(Boolean).every(s => /^--[\w-]+\s*:/.test(s) || /^(:root|@theme|\[data-[\w-]+.*\]|\.dark|html|@media[^{]*|@layer[^{]*)$/.test(s));
 }

@@ -179,8 +179,34 @@ Josh Puckett's interface-craft bundle (Storyboard Animation, DialKit, Design Cri
 ## Development
 
 ```bash
-npm test                                  # 15 tests, including real browser runs
+npm test                                  # 28 tests: 15 feature tests and 13 stress tests, including real browser runs
 cd examples/acme-web && node ../../bin/det.js drift-lint
 ```
+
+### When something goes wrong
+
+Every tool either works or stops with one line that says what to fix, and exit code 2. Set `DET_DEBUG=1` to see the full error and stack.
+
+The stress tests (`test/stress.test.js`) hold the tools to that:
+
+- **Bad input:** wrong or missing flags, malformed config and token files.
+- **Hostile files:** binary, FIFO, CRLF, BOM, unicode paths with spaces, 200-deep token nesting.
+- **Size limits:** 20,000-variable stylesheets and 40,000-tag components must finish inside a time budget.
+- **Fuzzing:** the MCP server and the static server get fuzzed input.
+- **Extreme schemas:** fixture schemas with recursive or absurd limits.
+- **Hostile pages:** strict CSP, AMD loaders, endless polling, 70,000px-tall pages, links that navigate away, JSON in place of HTML.
+
+**How the browser tools behave:**
+
+- They open pages with CSP bypassed, so their injected scripts run on strict sites.
+- They wait for `load`, plus at most 5 s for the network to go quiet.
+- They compare at most the first 12,000px of a very tall page.
+
+**Safety rules for `skill-evals`:**
+
+- It only clears an output folder that it made itself or that is empty.
+- It refuses `--out` at your project, home or current folder.
+- It stops the agent's whole process group on timeout.
+- It keeps at most 10 MB of output per run.
 
 The sample repo in `examples/acme-web` has deliberate problems so you can see each tool find them.

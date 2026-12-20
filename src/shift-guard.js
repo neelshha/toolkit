@@ -4,10 +4,10 @@
 // content in to hide a shift, and keep before-and-after video as evidence.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { withTarget } from './serve.js';
+import { fail, str, num, nums, urlList } from './args.js';
+import { launch, open, contextDefaults } from './browser.js';
 
-const require = createRequire(import.meta.url);
 // Roughly a weak mobile connection. Applies to http(s) pages only.
 export const SLOW = { latency: 400, downloadThroughput: (400 * 1024) / 8, uploadThroughput: (200 * 1024) / 8 };
 
@@ -74,7 +74,7 @@ export function cls(shifts) {
 const verdict = v => v <= 0.1 ? 'good' : v <= 0.25 ? 'needs work' : 'poor';
 
 async function measure(browser, url, width, { slow = true, cpu = 4, out, name, settle = 1500, maxWait = 12000 }) {
-  const ctx = await browser.newContext({ viewport: { width, height: 900 }, recordVideo: { dir: out, size: { width, height: 900 } } });
+  const ctx = await browser.newContext({ ...contextDefaults, viewport: { width, height: 900 }, recordVideo: { dir: out, size: { width, height: 900 } } });
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
   await cdp.send('Network.enable');
@@ -83,16 +83,20 @@ async function measure(browser, url, width, { slow = true, cpu = 4, out, name, s
   if (cpu > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu });
   await page.addInitScript(INIT);
   const t0 = Date.now();
-  await page.goto(url, { waitUntil: 'load', timeout: 60000 });
+  try { await open(page, url, { timeout: 60000, idleMs: 0 }); } catch (e) { await ctx.close().catch(() => {}); throw e; }
+  // Read the log; a page that navigates mid-measure (redirect, reload) returns
+  // what the new document has recorded instead of crashing.
+  const read = () => page.evaluate(() => window.__shiftGuard?.shifts || []).catch(() => null);
   // Wait until no new shift for `settle` ms (bounded).
-  let n = -1, quietSince = Date.now();
+  let n = -1, quietSince = Date.now(), last = [];
   while (Date.now() - t0 < maxWait) {
-    const c = await page.evaluate(() => window.__shiftGuard.shifts.length);
+    const got = await read(); if (got) last = got;
+    const c = last.length;
     if (c !== n) { n = c; quietSince = Date.now(); }
     if (Date.now() - quietSince > settle) break;
     await page.waitForTimeout(200);
   }
-  const shifts = await page.evaluate(() => window.__shiftGuard.shifts);
+  const shifts = (await read()) || last;
   const video = page.video();
   await ctx.close();
   let file = null;
@@ -101,13 +105,13 @@ async function measure(browser, url, width, { slow = true, cpu = 4, out, name, s
 }
 
 export async function run({ urls, widths = [390, 1440], threshold = 0.1, out = '.design/shifts', slow = true, cpu = 4 }) {
-  const { chromium } = require('playwright');
   fs.mkdirSync(out, { recursive: true });
-  const browser = await chromium.launch();
-  const pages = [];
+  const browser = await launch();
+  const pages = [], used = new Set();
   try {
     for (const url of urls) {
-      const slug = new URL(url).pathname.replace(/^\/|\.html?$/g, '').replace(/[^\w]+/g, '-') || 'index';
+      const base = (new URL(url).pathname.replace(/^\/|\.html?$/g, '').replace(/[^\w]+/g, '-').slice(0, 80) || 'index');
+      let slug = base; for (let k = 2; used.has(slug); k++) slug = `${base}-${k}`; used.add(slug);
       const runs = [];
       for (const w of widths) runs.push(await measure(browser, url, w, { slow, cpu, out, name: `${slug}-${w}` }));
       pages.push({ url, runs });
@@ -137,17 +141,18 @@ ${r.shifts.length ? `<table><thead><tr><th>At</th><th>Score</th><th>What moved, 
 }
 
 export async function main(args) {
-  if (!args.url) throw new Error('Need --url <page> (comma-separated for several; add --serve <dir> to serve a folder).');
+  const list = urlList(args, { serve: !!args.serve });
+  if (list.length > 50) fail('--url takes at most 50 pages per run.');
+  const opts = {
+    widths: nums(args, 'widths', { min: 200, max: 4000, maxItems: 6 }),
+    threshold: num(args, 'threshold', { min: 0, max: 10 }),
+    out: str(args, 'out'),
+    slow: !args['no-throttle'],
+    cpu: num(args, 'cpu', { min: 1, max: 20 }),
+  };
   const report = await withTarget({ ...args, url: '/' }, async (_u, srv) => {
-    const urls = String(args.url).split(',').map(u => srv ? new URL(u.replace(/^\/?/, '/'), srv.url).href : u);
-    return run({
-      urls,
-      widths: args.widths ? String(args.widths).split(',').map(Number) : undefined,
-      threshold: args.threshold !== undefined ? +args.threshold : undefined,
-      out: args.out,
-      slow: !args['no-throttle'],
-      cpu: args.cpu !== undefined ? +args.cpu : undefined,
-    });
+    const urls = list.map(u => srv ? new URL(u.replace(/^\/?/, '/'), srv.url).href : u);
+    return run({ urls, ...opts });
   });
   if (args.json) console.log(JSON.stringify(report, null, 2));
   else {

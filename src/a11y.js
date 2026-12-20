@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { withTarget } from './serve.js';
+import { UsageError, fail, str, nums, urlList, existingDir, readJson } from './args.js';
+import { launch, open, contextDefaults, isHtml } from './browser.js';
 import { parseColor, contrast, deltaE } from './color.js';
 
 const require = createRequire(import.meta.url);
@@ -41,7 +43,7 @@ function suggestContrast(node, tokens) {
   if (!d?.fgColor || !d?.bgColor) return null;
   const fg = parseColor(d.fgColor), bg = parseColor(d.bgColor), need = d.expectedContrastRatio ? parseFloat(d.expectedContrastRatio) : 4.5;
   if (!fg || !bg) return null;
-  const cands = tokens.filter(t => t.type === 'color' && !t.aliasOf && parseColor(t.value))
+  const cands = tokens.filter(t => t.type === 'color' && !t.aliasOf && typeof t.value === 'string' && parseColor(t.value))
     .map(t => ({ t, c: contrast(parseColor(t.value), bg), d: deltaE(parseColor(t.value), fg) }))
     .filter(x => x.c >= need).sort((a, b) => a.d - b.d);
   const base = `Contrast ${(+d.contrastRatio).toFixed(2)}:1, needs ${need}:1 (text ${d.fgColor} on ${d.bgColor}).`;
@@ -79,16 +81,24 @@ async function keyboardPass(page, maxTabs = 60) {
 const fingerprint = (url, rule, target) => `${new URL(url).pathname}|${rule}|${target}`;
 
 export async function scan({ urls, widths = [1280], baseline, tokens = [], keyboard = true }) {
-  const { chromium } = require('playwright');
-  const axeSource = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
-  const browser = await chromium.launch();
+  // Wrapped so a page's AMD loader (define.amd) or CommonJS globals cannot capture axe.
+  const axeSource = `(function(define, module, exports){${fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8')}\n}).call(window);`;
+  const browser = await launch();
   const found = [], keyboardResults = [];
   try {
     for (const url of urls) for (const width of widths) {
-      const page = await browser.newPage({ viewport: { width, height: 900 } });
-      await page.goto(url, { waitUntil: 'networkidle' });
-      await page.addScriptTag({ content: axeSource });
-      const res = await page.evaluate(tags => window.axe.run(document, { runOnly: { type: 'tag', values: tags }, resultTypes: ['violations'] }), TAGS);
+      const ctx = await browser.newContext({ ...contextDefaults, viewport: { width, height: 900 } });
+      const page = await ctx.newPage();
+      await open(page, url);
+      if (!(await isHtml(page))) throw new UsageError(`${url} is not an HTML page, so there is nothing to audit.`);
+      let res;
+      try {
+        await page.evaluate(src => { (0, eval)(src); }, axeSource);
+        res = await page.evaluate(tags => window.axe.run(document, { runOnly: { type: 'tag', values: tags }, resultTypes: ['violations'] }), TAGS);
+      } catch (e) {
+        if (/context was destroyed|navigat/i.test(e.message)) throw new UsageError(`${url} navigated away while it was being checked (a redirect or reload after load). Point --url at the final page.`);
+        throw e;
+      }
       for (const v of res.violations) for (const n of v.nodes) {
         const target = n.target.join(' ');
         found.push({ url, width, rule: v.id, impact: n.impact || v.impact, help: v.help, helpUrl: v.helpUrl, target, html: n.html.slice(0, 200), fix: v.id === 'color-contrast' ? suggestContrast(n, tokens) : FIX[v.id] || n.failureSummary?.split('\n').slice(1).join(' ').trim(), fp: fingerprint(url, v.id, target) });
@@ -98,7 +108,7 @@ export async function scan({ urls, widths = [1280], baseline, tokens = [], keybo
         keyboardResults.push({ url, ...k });
         for (const i of k.issues) found.push({ url, width, rule: i.kind, impact: 'serious', help: i.message, target: i.element, html: '', fix: i.message, fp: fingerprint(url, i.kind, i.element) });
       }
-      await page.close();
+      await ctx.close();
     }
   } finally { await browser.close(); }
   // Same issue at several widths counts once.
@@ -128,17 +138,23 @@ ${r.keyboard.map(k => `<h2>Keyboard order: ${esc(new URL(k.url).pathname)}</h2><
 }
 
 export async function main(args) {
-  if (!args.url) throw new Error('Need --url <page> (comma-separated for several; add --serve <dir> to serve a folder).');
-  const root = path.resolve(args.root || '.');
-  const out = args.out || path.join(root, '.design/a11y');
-  const baselineFile = args.baseline || path.join(out, 'baseline.json');
-  const baseline = !args['update-baseline'] && fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null;
+  const list = urlList(args, { serve: !!args.serve });
+  if (list.length > 50) fail('--url takes at most 50 pages per run.');
+  const root = args.root !== undefined ? existingDir(str(args, 'root'), 'Project folder') : path.resolve('.');
+  const out = str(args, 'out') || path.join(root, '.design/a11y');
+  const baselineFile = str(args, 'baseline') || path.join(out, 'baseline.json');
+  const widths = nums(args, 'widths', { min: 200, max: 4000, maxItems: 6 });
+  let baseline = null;
+  if (!args['update-baseline'] && fs.existsSync(baselineFile)) {
+    baseline = readJson(baselineFile, 'Baseline file');
+    if (!baseline || !Array.isArray(baseline.issues) || baseline.issues.some(x => typeof x !== 'string')) fail(`${baselineFile} is not an a11y baseline (it needs an "issues" list). Delete it or run with --update-baseline.`);
+  }
   const ctxFile = path.join(root, '.design/context.json');
-  const tokens = fs.existsSync(ctxFile) ? JSON.parse(fs.readFileSync(ctxFile, 'utf8')).tokens : [];
+  let tokens = [];
+  try { const t = JSON.parse(fs.readFileSync(ctxFile, 'utf8')).tokens; if (Array.isArray(t)) tokens = t.filter(x => x && typeof x === 'object'); } catch { }
   const report = await withTarget({ ...args, url: '/' }, (_u, srv) => scan({
-    urls: String(args.url).split(',').map(u => srv ? new URL(u.replace(/^\/?/, '/'), srv.url).href : u),
-    widths: args.widths ? String(args.widths).split(',').map(Number) : undefined,
-    baseline, tokens, keyboard: !args['no-keyboard'],
+    urls: list.map(u => srv ? new URL(u.replace(/^\/?/, '/'), srv.url).href : u),
+    widths, baseline, tokens, keyboard: !args['no-keyboard'],
   }));
   fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');

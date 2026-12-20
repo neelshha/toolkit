@@ -8,9 +8,11 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { UsageError, fail, num, str, readJson } from './args.js';
+import { launch } from './browser.js';
 
-const require = createRequire(import.meta.url);
+const OUTPUT_CAP = 10 * 1024 * 1024; // keep at most 10 MB of agent output per run
+const KILL_GRACE = 5000;
 export const DEFAULT_AGENT = 'claude -p {prompt} --permission-mode acceptEdits --output-format stream-json --verbose';
 
 /* ---------------- helpers ---------------- */
@@ -40,30 +42,89 @@ function snapshotFiles(dir) {
   return map;
 }
 
-function copyProject(src, dest) {
-  fs.cpSync(src, dest, { recursive: true, filter: s => !/(^|[\\/])(node_modules|\.git|\.design)([\\/]|$)/.test(path.relative(src, s)) });
+function copyProject(src, dest, skip = []) {
+  fs.cpSync(src, dest, { recursive: true, filter: s => !/(^|[\\/])(node_modules|\.git|\.design)([\\/]|$)/.test(path.relative(src, s)) && !skip.some(k => s === k || s.startsWith(k + path.sep)) });
+}
+
+// The output folder is wiped before each run. Only ever wipe a folder det made
+// (it holds report.json and key.json) or an empty one: "--out ." must never
+// delete a project.
+export function prepareOutDir(outDir, project) {
+  const danger = [path.parse(outDir).root, os.homedir(), process.cwd(), project];
+  if (danger.some(d => d && (outDir === d || d.startsWith(outDir + path.sep)))) fail(`Refusing to use ${outDir} as the output folder: it is (or contains) your project, home or current folder. Pick a new folder, e.g. --out .design/evals/run1.`);
+  if (fs.existsSync(outDir)) {
+    if (!fs.statSync(outDir).isDirectory()) fail(`Output path is a file, not a folder: ${outDir}`);
+    const entries = fs.readdirSync(outDir);
+    const ours = entries.includes('report.json') && entries.includes('key.json') && entries.every(e => ['report.json', 'report.html', 'key.json', 'vote.html', 'runs'].includes(e));
+    if (entries.length && !ours) fail(`Output folder ${outDir} has files det did not write, so it will not be cleared. Pick an empty or new folder.`);
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+  fs.mkdirSync(path.join(outDir, 'runs'), { recursive: true });
+}
+
+export function validateSpec(spec, file) {
+  const name = path.basename(file);
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) fail(`${name}: an eval file must be a JSON object with "skill" and "prompts".`);
+  if (typeof spec.skill !== 'string' || !spec.skill.trim()) fail(`${name}: "skill" must be the skill's folder or name, e.g. "skills/my-skill".`);
+  if (spec.project !== undefined && typeof spec.project !== 'string') fail(`${name}: "project" must be a folder path.`);
+  if (!Array.isArray(spec.prompts) || !spec.prompts.length) fail(`${name}: "prompts" must be a non-empty list of { "id", "prompt", "checks" }.`);
+  const ids = new Set();
+  spec.prompts.forEach((p, i) => {
+    if (!p || typeof p !== 'object') fail(`${name}: prompts[${i}] must be an object.`);
+    if (typeof p.prompt !== 'string' || !p.prompt.trim()) fail(`${name}: prompts[${i}].prompt must be text.`);
+    if (p.id === undefined) p.id = `p${i + 1}`;
+    if (typeof p.id !== 'string' && typeof p.id !== 'number') fail(`${name}: prompts[${i}].id must be text.`);
+    p.id = String(p.id).replace(/[^\w.-]+/g, '-').slice(0, 60) || `p${i + 1}`;
+    if (ids.has(p.id)) fail(`${name}: two prompts share the id "${p.id}".`);
+    ids.add(p.id);
+    if (p.checks !== undefined && !Array.isArray(p.checks)) fail(`${name}: prompts[${i}].checks must be a list.`);
+    for (const [j, c] of (p.checks || []).entries()) {
+      if (!c || typeof c !== 'object') fail(`${name}: prompts[${i}].checks[${j}] must be an object.`);
+      for (const k of ['mustMatch', 'mustNotMatch', 'changed']) if (c[k] !== undefined) {
+        if (typeof c[k] !== 'string') fail(`${name}: prompts[${i}].checks[${j}].${k} must be a regular expression string.`);
+        try { new RegExp(c[k], c.flags || 'm'); } catch (e) { fail(`${name}: prompts[${i}].checks[${j}].${k} is not a valid regular expression: ${e.message}`); }
+      }
+      if (c.file !== undefined && (typeof c.file !== 'string' || path.isAbsolute(c.file) || c.file.split(/[\\/]/).includes('..'))) fail(`${name}: prompts[${i}].checks[${j}].file must be a path inside the project.`);
+    }
+    if (p.preview !== undefined && (typeof p.preview !== 'string' || path.isAbsolute(p.preview) || p.preview.split(/[\\/]/).includes('..'))) fail(`${name}: prompts[${i}].preview must be a path inside the project.`);
+  });
+  return spec;
 }
 
 function runAgent(template, prompt, cwd, timeoutMs) {
   // The agent runs inside a temporary copy, so resolve relative script paths
   // (e.g. "node scripts/agent.js") against the folder det was started from.
-  const argv = splitCommand(template).map(a => a.includes('{prompt}') ? a.replace('{prompt}', prompt)
+  // A function replacement, so "$&" or "$1" in a prompt stays literal.
+  const argv = splitCommand(template).map(a => a.includes('{prompt}') ? a.split('{prompt}').join(prompt)
     : a.includes('/') && !path.isAbsolute(a) && fs.existsSync(a) ? path.resolve(a) : a);
   return new Promise(resolve => {
     const t0 = Date.now();
-    let out = '', err = '';
-    const child = spawn(argv[0], argv.slice(1), { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const timer = setTimeout(() => { child.kill('SIGTERM'); err += `\n[det] timed out after ${timeoutMs} ms`; }, timeoutMs);
-    child.stdout.on('data', d => { out += d; });
-    child.stderr.on('data', d => { err += d; });
-    child.on('error', e => { clearTimeout(timer); resolve({ code: -1, out, err: err + e.message, ms: Date.now() - t0 }); });
-    child.on('close', code => { clearTimeout(timer); resolve({ code, out, err, ms: Date.now() - t0 }); });
+    let out = '', err = '', outN = 0, errN = 0, done = false, hardKill = null;
+    // Own process group, so a timeout also stops whatever the agent started.
+    const child = spawn(argv[0], argv.slice(1), { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    const killAll = sig => { try { process.platform !== 'win32' ? process.kill(-child.pid, sig) : child.kill(sig); } catch { try { child.kill(sig); } catch { } } };
+    const timer = setTimeout(() => {
+      err += `\n[det] timed out after ${timeoutMs} ms`;
+      killAll('SIGTERM');
+      hardKill = setTimeout(() => killAll('SIGKILL'), KILL_GRACE);
+    }, timeoutMs);
+    const onExit = () => killAll('SIGKILL');
+    process.once('exit', onExit);
+    const take = (which, d) => {
+      if (which === 'out') { if (outN < OUTPUT_CAP) { out += d.toString('utf8', 0, Math.min(d.length, OUTPUT_CAP - outN)); if (outN + d.length >= OUTPUT_CAP) out += '\n[det] output cut at 10 MB'; } outN += d.length; }
+      else { if (errN < OUTPUT_CAP) { err += d.toString('utf8', 0, Math.min(d.length, OUTPUT_CAP - errN)); if (errN + d.length >= OUTPUT_CAP) err += '\n[det] output cut at 10 MB'; } errN += d.length; }
+    };
+    const finish = r => { if (done) return; done = true; clearTimeout(timer); clearTimeout(hardKill); process.removeListener('exit', onExit); killAll('SIGKILL'); resolve({ ...r, ms: Date.now() - t0 }); };
+    child.stdout.on('data', d => take('out', d));
+    child.stderr.on('data', d => take('err', d));
+    child.on('error', e => finish({ code: -1, out, err: err + (e.code === 'ENOENT' ? `[det] agent command not found: ${argv[0]}` : e.message) }));
+    child.on('close', code => finish({ code: code ?? -1, out, err }));
   });
 }
 
 function resolveSkill(spec, project, evalDir) {
   const asPath = [path.resolve(evalDir, spec), path.resolve(project, spec), path.resolve(project, '.claude/skills', spec)].find(p => fs.existsSync(path.join(p, 'SKILL.md')));
-  if (!asPath) throw new Error(`Skill not found: ${spec}. Give a folder containing SKILL.md, or a name under .claude/skills.`);
+  if (!asPath) throw new UsageError(`Skill not found: ${spec}. Give a folder containing SKILL.md, or a name under .claude/skills.`);
   const md = fs.readFileSync(path.join(asPath, 'SKILL.md'), 'utf8');
   const name = md.match(/^name:\s*(.+)$/m)?.[1].trim() || path.basename(asPath);
   return { dir: asPath, name };
@@ -87,7 +148,7 @@ async function grade(checks, dir, changed) {
       }
       if (c.changed) { const ok = changed.some(f => new RegExp(c.changed).test(f)); results.push({ id, pass: ok, detail: ok ? 'changed' : 'not changed' }); continue; }
       const files = c.file ? [c.file] : changed;
-      const text = files.filter(f => fs.existsSync(path.join(dir, f))).map(f => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+      const text = files.filter(f => { try { return fs.statSync(path.join(dir, f)).isFile(); } catch { return false; } }).map(f => fs.readFileSync(path.join(dir, f), 'utf8').slice(0, 2_000_000)).join('\n');
       let pass = true, detail = '';
       if (c.mustMatch) { const ok = new RegExp(c.mustMatch, c.flags || 'm').test(text); pass &&= ok; detail += ok ? '' : `missing /${c.mustMatch}/ `; }
       if (c.mustNotMatch) { const m = text.match(new RegExp(c.mustNotMatch, c.flags || 'm')); pass &&= !m; detail += m ? `found "${m[0]}" ` : ''; }
@@ -100,49 +161,50 @@ async function grade(checks, dir, changed) {
 /* ---------------- run ---------------- */
 
 export async function runEval(file, { agent = DEFAULT_AGENT, runs = 1, timeoutMs = 600000, out, log = () => { } } = {}) {
-  const spec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const spec = validateSpec(readJson(file, path.basename(file)), file);
   const evalDir = path.dirname(path.resolve(file));
   const project = path.resolve(evalDir, spec.project || '.');
+  if (!fs.existsSync(project) || !fs.statSync(project).isDirectory()) fail(`${path.basename(file)}: project folder not found: ${project}`);
   const skill = resolveSkill(spec.skill, project, evalDir);
-  const outDir = path.resolve(out || path.join(project, '.design/evals', skill.name));
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(path.join(outDir, 'runs'), { recursive: true });
+  const outDir = path.resolve(out || path.join(project, '.design/evals', skill.name.replace(/[^\w.-]+/g, '-')));
+  prepareOutDir(outDir, project);
   const before = snapshotFiles(project);
   const rows = [];
   for (const p of spec.prompts) {
     for (let r = 0; r < runs; r++) {
       for (const variant of ['with', 'without']) {
         const work = fs.mkdtempSync(path.join(os.tmpdir(), `det-eval-${variant}-`));
-        copyProject(project, work);
-        const target = path.join(work, '.claude/skills', path.basename(skill.dir));
-        fs.rmSync(target, { recursive: true, force: true });
-        for (const d of fs.existsSync(path.join(work, '.claude/skills')) ? fs.readdirSync(path.join(work, '.claude/skills')) : []) {
-          const md = path.join(work, '.claude/skills', d, 'SKILL.md');
-          if (fs.existsSync(md) && fs.readFileSync(md, 'utf8').match(/^name:\s*(.+)$/m)?.[1].trim() === skill.name) fs.rmSync(path.dirname(md), { recursive: true, force: true });
-        }
-        if (variant === 'with') fs.cpSync(skill.dir, target, { recursive: true });
-        log(`  ${p.id} · run ${r + 1} · ${variant} skill …`);
-        const res = await runAgent(agent, p.prompt, work, timeoutMs);
-        const after = snapshotFiles(work);
-        const changed = [...after.keys()].filter(f => !f.startsWith('.claude/') && after.get(f) !== before.get(f));
-        const checks = await grade(p.checks || [], work, changed);
-        const triggered = variant === 'with' ? (res.out.includes(`skills/${path.basename(skill.dir)}/SKILL.md`) || new RegExp(`"skill"\\s*:\\s*"${skill.name}"`).test(res.out) || res.out.includes(`[skill:${skill.name}]`)) : null;
-        const runId = `${p.id}-${r + 1}-${variant}`;
-        const runDir = path.join(outDir, 'runs', runId);
-        fs.mkdirSync(runDir, { recursive: true });
-        fs.writeFileSync(path.join(runDir, 'transcript.txt'), res.out + (res.err ? `\n--- stderr ---\n${res.err}` : ''));
-        for (const f of changed) { fs.mkdirSync(path.dirname(path.join(runDir, 'files', f)), { recursive: true }); fs.copyFileSync(path.join(work, f), path.join(runDir, 'files', f)); }
-        let preview = null;
-        if (p.preview && fs.existsSync(path.join(work, p.preview))) {
-          try {
-            const { chromium } = require('playwright');
-            const b = await chromium.launch(); const pg = await b.newPage({ viewport: { width: 900, height: 700 } });
-            await pg.goto('file://' + path.join(work, p.preview)); await pg.waitForTimeout(400);
-            preview = `runs/${runId}/preview.png`; await pg.screenshot({ path: path.join(outDir, preview) }); await b.close();
-          } catch { preview = null; }
-        }
-        rows.push({ prompt: p.id, run: r + 1, variant, exit: res.code, ms: res.ms, triggered, changed, checks, preview, runId });
-        fs.rmSync(work, { recursive: true, force: true });
+        try {
+          copyProject(project, work, [outDir]);
+          const target = path.join(work, '.claude/skills', path.basename(skill.dir));
+          fs.rmSync(target, { recursive: true, force: true });
+          for (const d of fs.existsSync(path.join(work, '.claude/skills')) ? fs.readdirSync(path.join(work, '.claude/skills')) : []) {
+            const md = path.join(work, '.claude/skills', d, 'SKILL.md');
+            if (fs.existsSync(md) && fs.readFileSync(md, 'utf8').match(/^name:\s*(.+)$/m)?.[1].trim() === skill.name) fs.rmSync(path.dirname(md), { recursive: true, force: true });
+          }
+          if (variant === 'with') fs.cpSync(skill.dir, target, { recursive: true });
+          log(`  ${p.id} · run ${r + 1} · ${variant} skill …`);
+          const res = await runAgent(agent, p.prompt, work, timeoutMs);
+          const after = snapshotFiles(work);
+          const changed = [...after.keys()].filter(f => !f.startsWith('.claude/') && after.get(f) !== before.get(f));
+          const checks = await grade(p.checks || [], work, changed);
+          const triggered = variant === 'with' ? (res.out.includes(`skills/${path.basename(skill.dir)}/SKILL.md`) || new RegExp(`"skill"\\s*:\\s*"${skill.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`).test(res.out) || res.out.includes(`[skill:${skill.name}]`)) : null;
+          const runId = `${p.id}-${r + 1}-${variant}`;
+          const runDir = path.join(outDir, 'runs', runId);
+          fs.mkdirSync(runDir, { recursive: true });
+          fs.writeFileSync(path.join(runDir, 'transcript.txt'), res.out + (res.err ? `\n--- stderr ---\n${res.err}` : ''));
+          for (const f of changed) { fs.mkdirSync(path.dirname(path.join(runDir, 'files', f)), { recursive: true }); fs.copyFileSync(path.join(work, f), path.join(runDir, 'files', f)); }
+          let preview = null;
+          if (p.preview && fs.existsSync(path.join(work, p.preview))) {
+            let b;
+            try {
+              b = await launch(); const pg = await b.newPage({ viewport: { width: 900, height: 700 } });
+              await pg.goto('file://' + path.join(work, p.preview), { timeout: 20000 }); await pg.waitForTimeout(400);
+              preview = `runs/${runId}/preview.png`; await pg.screenshot({ path: path.join(outDir, preview) });
+            } catch { preview = null; } finally { await b?.close().catch(() => {}); }
+          }
+          rows.push({ prompt: p.id, run: r + 1, variant, exit: res.code, ms: res.ms, triggered, changed, checks, preview, runId });
+        } finally { fs.rmSync(work, { recursive: true, force: true }); }
       }
     }
   }
@@ -218,12 +280,14 @@ sync();
 const safeRead = p => { try { return fs.readFileSync(p, 'utf8').slice(0, 20000); } catch { return ''; } };
 
 export function tally(votesFile, keyFile) {
-  const votes = JSON.parse(fs.readFileSync(votesFile, 'utf8'));
-  const key = JSON.parse(fs.readFileSync(keyFile, 'utf8'));
+  const votes = readJson(votesFile, 'Votes file');
+  const key = readJson(keyFile, 'Answer key');
+  if (!votes || typeof votes !== 'object' || Array.isArray(votes)) fail('Votes file must be the votes.json downloaded from vote.html.');
+  if (!key || typeof key !== 'object' || Array.isArray(key)) fail('Answer key must be the key.json det wrote next to vote.html.');
   let w = 0, wo = 0;
   const lines = [];
   for (const [id, side] of Object.entries(votes)) {
-    const variant = key[id]?.[side];
+    const variant = Object.hasOwn(key, id) && (side === 'A' || side === 'B') ? key[id]?.[side] : undefined;
     if (!variant) continue;
     variant === 'with' ? w++ : wo++;
     lines.push(`${id}: picked ${side} = ${variant} the skill`);
@@ -236,22 +300,29 @@ export function tally(votesFile, keyFile) {
 export async function main(args) {
   if (args._[0] === 'tally') {
     const votes = args._[1];
-    if (!votes) throw new Error('Usage: det skill-evals tally <votes.json> [--key key.json]');
-    const keyFile = args.key || path.join(path.dirname(path.resolve(votes)), 'key.json');
+    if (!votes) fail('Usage: det skill-evals tally <votes.json> [--key key.json]');
+    const keyFile = str(args, 'key') || path.join(path.dirname(path.resolve(votes)), 'key.json');
     const t = tally(votes, keyFile);
     t.lines.forEach(l => console.log(l));
     console.log(`\nWith the skill won ${t.with} of ${t.with + t.without} blind votes.`);
     return 0;
   }
   const target = path.resolve(args._[0] || 'evals');
-  const files = fs.existsSync(target) && fs.statSync(target).isDirectory() ? fs.readdirSync(target).filter(f => f.endsWith('.json')).map(f => path.join(target, f)) : [target];
-  if (!files.length || !fs.existsSync(files[0])) throw new Error(`No eval files found at ${target}. See README: Skill Evals.`);
-  const agent = args.agent || DEFAULT_AGENT;
+  const runs = num(args, 'runs', { def: 1, min: 1, max: 50, int: true });
+  const timeout = num(args, 'timeout', { min: 1, max: 86400 });
+  const out = str(args, 'out');
+  const files = fs.existsSync(target) && fs.statSync(target).isDirectory() ? fs.readdirSync(target).filter(f => f.endsWith('.json')).sort().map(f => path.join(target, f)) : [target];
+  if (!files.length || !fs.existsSync(files[0]) || !fs.statSync(files[0]).isFile()) fail(`No eval files found at ${target}. See README: Skill Evals.`);
+  for (const f of files) validateSpec(readJson(f, path.basename(f)), f);
+  const agent = str(args, 'agent', { hint: '"<command with {prompt}>"' }) || DEFAULT_AGENT;
+  if (!agent.includes('{prompt}')) fail('--agent must contain {prompt}, where the prompt goes, e.g. --agent "my-agent --print {prompt}".');
   if (!args.agent) console.log(`Agent: ${agent}\n(This runs your agent CLI for every prompt, twice. Pass --agent "<command with {prompt}>" to use another.)`);
   let failed = 0;
   for (const f of files) {
     console.log(`\n${path.basename(f)}`);
-    const { report, outDir } = await runEval(f, { agent, runs: args.runs ? +args.runs : 1, timeoutMs: args.timeout ? +args.timeout * 1000 : undefined, out: args.out, log: s => console.log(s) });
+    // With several eval files and one --out, each gets its own subfolder.
+    const dest = out && files.length > 1 ? path.join(out, path.basename(f, '.json')) : out;
+    const { report, outDir } = await runEval(f, { agent, runs, timeoutMs: timeout ? timeout * 1000 : undefined, out: dest, log: s => console.log(s) });
     console.log(`\n  ${report.skill}: checks passed ${pct(report.passWith)} with the skill, ${pct(report.passWithout)} without · loaded in ${pct(report.triggerRate)} of runs`);
     for (const c of report.checks) console.log(`    ${c.id.padEnd(24)} with ${pct(c.with).padStart(4)}  without ${pct(c.without).padStart(4)}  ${c.verdict}`);
     if (report.agentErrors) { console.log(`  ${report.agentErrors} agent runs exited with an error. See ${outDir}/runs/*/transcript.txt`); failed++; }

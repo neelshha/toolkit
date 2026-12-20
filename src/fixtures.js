@@ -4,49 +4,105 @@
 // exactly on the schema's limits, never random garbage.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { withTarget } from './serve.js';
+import { readText } from './scan.js';
+import { UsageError, fail, num, nums, words, str, readJson, existingFile, urlList } from './args.js';
+import { launch, open, contextDefaults, isHtml } from './browser.js';
 
-const require = createRequire(import.meta.url);
 export const SETS = ['empty', 'one', 'long', 'many', 'rtl', 'sparse'];
 
 /* ---------------- schema parsing ---------------- */
 // Field: { name, type, optional, min, max, values, items, format, ref }
 
+const MAX_STR = 10000;    // longest generated string, whatever the schema allows
+const MAX_ITEMS = 100;    // longest generated array in the "long" set
+const MAX_DEPTH = 6;
+
 function tsType(raw, note = '') {
-  const t = raw.trim().replace(/;$/, '');
+  const t = raw.trim().replace(/;$/, '').replace(/^\|\s*/, '');
   const f = {};
   const max = note.match(/@?max(?:Length)?\s*[:=]?\s*(\d+)/i); if (max) f.max = +max[1];
   const min = note.match(/@?min(?:Length)?\s*[:=]?\s*(\d+)/i); if (min) f.min = +min[1];
   const fmt = note.match(/@?(email|url|uuid|datetime|date|phone|color)\b/i); if (fmt) f.format = fmt[1].toLowerCase();
   if (/\|\s*null$|\|\s*undefined$/.test(t)) f.nullable = true;
-  const base = t.replace(/\s*\|\s*(null|undefined)$/, '');
-  if (/^(['"]).*\1(\s*\|\s*(['"]).*\3)*$/.test(base)) return { ...f, type: 'enum', values: base.split('|').map(s => s.trim().slice(1, -1)) };
-  if (/\[\]$/.test(base) || /^Array<.+>$/.test(base)) return { ...f, type: 'array', items: tsType(base.replace(/\[\]$/, '').replace(/^Array<(.+)>$/, '$1')) };
+  const base = t.replace(/(\s*\|\s*(null|undefined))+$/, '').trim();
+  const parts = splitTop(base, '|').map(x => x.trim());
+  if (parts.length && parts.every(x => /^(['"])[^'"]*\1$/.test(x))) return { ...f, type: 'enum', values: parts.map(x => x.slice(1, -1)) };
+  if (base.startsWith('{') && base.endsWith('}')) return { ...f, type: 'object', fields: tsFields(base.slice(1, -1)) };
+  if (/\[\]$/.test(base) || /^(Readonly)?Array<[\s\S]+>$/.test(base)) return { ...f, type: 'array', items: tsType(base.replace(/\[\]$/, '').replace(/^(?:Readonly)?Array<([\s\S]+)>$/, '$1').replace(/^\(([\s\S]*)\)$/, '$1')) };
   if (base === 'string') return { ...f, type: 'string' };
   if (base === 'number' || base === 'bigint') return { ...f, type: 'number' };
-  if (base === 'boolean') return { ...f, type: 'boolean' };
+  if (base === 'boolean' || base === 'true' || base === 'false') return { ...f, type: 'boolean' };
   if (base === 'Date') return { ...f, type: 'date' };
   if (/^[A-Z]\w*$/.test(base)) return { ...f, type: 'ref', ref: base };
   return { ...f, type: 'string' };
 }
 
-export function parseTs(text) {
-  const types = {};
-  for (const m of text.matchAll(/(?:export\s+)?(?:interface\s+(\w+)\s*(?:extends\s+[\w, ]+)?\s*\{|type\s+(\w+)\s*=\s*\{)([\s\S]*?)\n\}/g)) {
-    const name = m[1] || m[2];
-    const fields = [];
-    let pendingDoc = '';
-    for (const line of m[3].split('\n')) {
-      const doc = line.match(/\/\*\*?(.*?)\*\//); if (doc && !/:/.test(line.replace(/\/\*.*?\*\//, ''))) { pendingDoc = doc[1]; continue; }
-      const f = line.match(/^\s*(?:readonly\s+)?['"]?(\w+)['"]?(\?)?\s*:\s*([^;/]+?)\s*;?\s*(?:\/\/\s*(.*)|\/\*(.*)\*\/)?\s*$/);
-      if (!f) continue;
-      fields.push({ name: f[1], optional: !!f[2], ...tsType(f[3], `${pendingDoc} ${f[4] || f[5] || ''}`) });
-      pendingDoc = '';
-    }
-    types[name] = fields;
+// Split a type body into members, keeping each member's comments (for @max etc.).
+// Handles one-line bodies, nested object types, strings and both comment styles.
+function tsMembers(body) {
+  const out = [];
+  let cur = '', doc = '', pending = null, depth = 0;
+  const end = () => { if (cur.trim()) { if (pending) out.push(pending); pending = { text: cur, doc }; doc = ''; } cur = ''; };
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i], nx = body[i + 1];
+    if (ch === '/' && nx === '*') { const j = body.indexOf('*/', i + 2); const c = body.slice(i + 2, j < 0 ? body.length : j); i = j < 0 ? body.length : j + 1; if (depth) cur += `/*${c}*/`; else if (pending && !cur.trim()) pending.doc += ' ' + c; else doc += ' ' + c; continue; }
+    if (ch === '/' && nx === '/') { const j = body.indexOf('\n', i); const c = body.slice(i + 2, j < 0 ? body.length : j); i = (j < 0 ? body.length : j) - 1; if (depth) continue; if (pending && !cur.trim()) pending.doc += ' ' + c; else doc += ' ' + c; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { const j = body.indexOf(ch, i + 1); const k = j < 0 ? body.length : j; cur += body.slice(i, k + 1); i = k; continue; }
+    if ('{[(<'.includes(ch) && !(ch === '<' && body[i - 1] === '=')) depth++;
+    if ('}])>'.includes(ch) && !(ch === '>' && body[i - 1] === '=')) depth = Math.max(0, depth - 1);
+    if (!depth && (ch === ';' || ch === ',')) { end(); continue; }
+    if (!depth && ch === '\n') { if (cur.trim()) end(); if (pending) { out.push(pending); pending = null; } continue; }
+    cur += ch;
   }
-  return types;
+  end(); if (pending) out.push(pending);
+  return out;
+}
+
+function tsFields(body, depth = 0) {
+  if (depth > MAX_DEPTH) return [];
+  const fields = [];
+  for (const m of tsMembers(body)) {
+    const f = m.text.trim().match(/^(?:readonly\s+)?['"]?([\w$-]+)['"]?(\?)?\s*:\s*([\s\S]+)$/);
+    if (!f) continue;
+    fields.push({ name: f[1], optional: !!f[2], ...tsType(f[3], m.doc) });
+  }
+  return fields;
+}
+
+// Index of the bracket that closes the one at `open` (skips strings).
+function matchClose(s, open) {
+  const o = s[open], c = { '{': '}', '(': ')', '[': ']' }[o];
+  let d = 0;
+  for (let i = open; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '"' || ch === "'" || ch === '`') { const j = s.indexOf(ch, i + 1); if (j < 0) return s.length; i = j; continue; }
+    if (ch === o) d++; else if (ch === c && --d === 0) return i;
+  }
+  return s.length;
+}
+
+export function parseTs(text) {
+  const types = {}, parents = {};
+  const re = /(?:export\s+)?(?:interface\s+(\w+)\s*(?:<[^{>]*>)?\s*(?:extends\s+([^{]+?))?\s*\{|type\s+(\w+)\s*(?:<[^=>]*>)?\s*=\s*\{)/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const name = m[1] || m[3];
+    const open = m.index + m[0].length - 1;
+    const close = matchClose(text, open);
+    types[name] = tsFields(text.slice(open + 1, close));
+    if (m[2]) parents[name] = m[2].split(',').map(x => x.trim().replace(/<.*$/, ''));
+    re.lastIndex = Math.max(re.lastIndex, Math.min(close, text.length));
+  }
+  // interface B extends A: B gets A's fields first (own fields win).
+  const merged = (n, seen = new Set()) => {
+    if (seen.has(n) || !types[n]) return [];
+    seen.add(n);
+    const inherited = (parents[n] || []).flatMap(p => merged(p, seen));
+    const own = types[n];
+    return [...inherited.filter(f => !own.some(o => o.name === f.name)), ...own];
+  };
+  return Object.fromEntries(Object.keys(types).map(n => [n, merged(n)]));
 }
 
 function zodField(expr) {
@@ -58,7 +114,7 @@ function zodField(expr) {
   const min = e.match(/\.min\((\d+)/); if (min) f.min = +min[1];
   const len = e.match(/\.length\((\d+)/); if (len) f.min = f.max = +len[1];
   for (const fmt of ['email', 'url', 'uuid', 'datetime']) if (e.includes(`.${fmt}(`)) f.format = fmt;
-  if (/^z\.enum\(\s*\[/.test(e)) return { ...f, type: 'enum', values: [...e.match(/\[([^\]]*)\]/)[1].matchAll(/['"]([^'"]+)['"]/g)].map(x => x[1]) };
+  if (/^z\.enum\(\s*\[/.test(e)) { const vals = [...(e.match(/\[([^\]]*)\]/)?.[1] || '').matchAll(/['"]([^'"]+)['"]/g)].map(x => x[1]); return vals.length ? { ...f, type: 'enum', values: vals } : { ...f, type: 'string' }; }
   if (/^z\.array\(/.test(e)) {
     const inner = e.slice(8, matchParen(e, 7));
     const arr = { ...f, type: 'array', items: zodField(inner) };
@@ -77,7 +133,7 @@ function zodField(expr) {
   return { ...f, type: 'string' };
 }
 function matchParen(s, open) { let d = 0; for (let i = open; i < s.length; i++) { if (s[i] === '(') d++; else if (s[i] === ')' && --d === 0) return i; } return s.length; }
-function splitTop(s) { const out = []; let d = 0, cur = ''; for (const ch of s) { if ('([{'.includes(ch)) d++; if (')]}'.includes(ch)) d--; if (ch === ',' && d === 0) { out.push(cur); cur = ''; } else cur += ch; } if (cur.trim()) out.push(cur); return out; }
+function splitTop(s, sep = ',') { const out = []; let d = 0, cur = '', q = null; for (const ch of s) { if (q) { if (ch === q) q = null; cur += ch; continue; } if (ch === '"' || ch === "'" || ch === '`') { q = ch; cur += ch; continue; } if ('([{<'.includes(ch)) d++; if (')]}>'.includes(ch)) d = Math.max(0, d - 1); if (ch === sep && d === 0) { out.push(cur); cur = ''; } else cur += ch; } if (cur.trim()) out.push(cur); return out; }
 function parseZodObject(body) {
   const inner = body.slice(body.indexOf('{') + 1, body.lastIndexOf('}'));
   return splitTop(inner).map(p => p.match(/^\s*['"]?(\w+)['"]?\s*:\s*([\s\S]+)$/)).filter(Boolean).map(m => ({ name: m[1], ...zodField(m[2].replace(/\/\/.*$/gm, '').trim()) }));
@@ -92,29 +148,54 @@ export function parseZod(text) {
   return types;
 }
 
-export function parseJsonSchema(obj, name = obj.title || 'Item') {
-  const types = {};
-  const conv = (s, fname) => {
+export function parseJsonSchema(obj, name) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new UsageError('A JSON Schema file must contain an object.');
+  const defs = { ...(obj.definitions || {}), ...(obj.$defs || {}) };
+  const deref = (s, seen) => {
+    for (let n = 0; s && typeof s.$ref === 'string' && n < 20; n++) {
+      const key = s.$ref.match(/^#\/(?:definitions|\$defs)\/(.+)$/)?.[1];
+      if (!key || seen.has(key) || !defs[key]) return {};
+      seen = new Set(seen).add(key);
+      s = defs[key];
+    }
+    return { s: s && typeof s === 'object' ? s : {}, seen };
+  };
+  const conv = (raw, depth, seen0 = new Set()) => {
+    const { s = {}, seen = seen0 } = deref(raw, seen0) || {};
     const f = { optional: false };
-    if (s.maxLength !== undefined) f.max = s.maxLength; if (s.minLength !== undefined) f.min = s.minLength;
-    if (s.maximum !== undefined) f.max = s.maximum; if (s.minimum !== undefined) f.min = s.minimum;
-    if (s.format) f.format = s.format === 'date-time' ? 'datetime' : s.format;
-    if (s.enum) return { ...f, type: 'enum', values: s.enum.map(String) };
+    const n = v => typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+    if (n(s.maxLength) !== undefined) f.max = n(s.maxLength); if (n(s.minLength) !== undefined) f.min = n(s.minLength);
+    if (n(s.maximum) !== undefined) f.max = n(s.maximum); if (n(s.minimum) !== undefined) f.min = n(s.minimum);
+    if (typeof s.format === 'string') f.format = s.format === 'date-time' ? 'datetime' : s.format;
+    if (Array.isArray(s.enum) && s.enum.length) return { ...f, type: 'enum', values: s.enum.map(v => typeof v === 'string' ? v : JSON.stringify(v)) };
+    if (s.const !== undefined) return { ...f, type: 'enum', values: [typeof s.const === 'string' ? s.const : JSON.stringify(s.const)] };
+    const variants = s.anyOf || s.oneOf;
+    if (Array.isArray(variants) && variants.length) { const v = variants.find(x => x && x.type !== 'null') || variants[0]; return { ...conv(v, depth + 1, seen), nullable: variants.some(x => x?.type === 'null') || undefined }; }
     const t = Array.isArray(s.type) ? s.type.find(x => x !== 'null') : s.type;
-    if (t === 'array') return { ...f, type: 'array', items: conv(s.items || {}, fname), max: s.maxItems, min: s.minItems };
-    if (t === 'object') return { ...f, type: 'object', fields: objFields(s) };
+    if (Array.isArray(s.type) && s.type.includes('null')) f.nullable = true;
+    if (depth > MAX_DEPTH) return { ...f, type: 'string' };
+    if (t === 'array') return { ...f, type: 'array', items: conv(Array.isArray(s.items) ? s.items[0] : s.items || {}, depth + 1, seen), max: n(s.maxItems), min: n(s.minItems) };
+    if (t === 'object' || (!t && s.properties)) return { ...f, type: 'object', fields: objFields(s, depth + 1, seen) };
     if (t === 'integer' || t === 'number') return { ...f, type: 'number', int: t === 'integer' };
     if (t === 'boolean') return { ...f, type: 'boolean' };
     return { ...f, type: 'string' };
   };
-  const objFields = s => Object.entries(s.properties || {}).map(([k, v]) => ({ name: k, ...conv(v, k), optional: !(s.required || []).includes(k) }));
-  types[name] = objFields(obj);
+  const objFields = (s, depth, seen) => {
+    const props = s.properties && typeof s.properties === 'object' && !Array.isArray(s.properties) ? s.properties : {};
+    const req = Array.isArray(s.required) ? s.required : [];
+    return Object.entries(props).map(([k, v]) => ({ name: k, ...conv(v, depth, seen), optional: !req.includes(k) }));
+  };
+  const types = {};
+  const root = deref(obj, new Set())?.s || {};
+  if (root.properties) types[name || (typeof obj.title === 'string' && obj.title) || 'Item'] = objFields(root, 0, new Set());
+  for (const [k, v] of Object.entries(defs)) if (v && typeof v === 'object' && v.properties && !types[k]) types[k] = objFields(v, 0, new Set([k]));
   return types;
 }
 
 export function parseSchemaFile(file) {
-  const text = fs.readFileSync(file, 'utf8');
-  if (file.endsWith('.json')) return parseJsonSchema(JSON.parse(text), path.basename(file).replace(/\.(schema\.)?json$/, ''));
+  const text = readText(file);
+  if (text === null) throw new UsageError(`${path.basename(file)} is binary or larger than 5 MB.`);
+  if (file.endsWith('.json')) return parseJsonSchema(readJson(file), path.basename(file).replace(/\.(schema\.)?json$/, ''));
   const zod = /\bz\.object\(/.test(text) ? parseZod(text) : {};
   return { ...parseTs(text), ...zod };
 }
@@ -131,12 +212,13 @@ const UNBROKEN = 'Supercalifragilisticexpialidocious-internationalization-config
 
 function rng(seed) { let s = seed >>> 0 || 1; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32; }
 
+const cap = n => Math.max(0, Math.min(MAX_STR, Math.floor(n)));
 function fit(s, f, pad = ' ') {
-  if (f.max !== undefined && s.length > f.max) return s.slice(0, f.max);
-  if (f.min !== undefined && s.length < f.min) return s.padEnd(f.min, pad);
+  if (f.max !== undefined && s.length > f.max) return s.slice(0, cap(f.max));
+  if (f.min !== undefined && s.length < f.min) return s.padEnd(cap(f.min), pad);
   return s;
 }
-const fillTo = (seed, n) => { let s = seed; while (s.length < n) s += ' ' + seed; return s.slice(0, n); };
+const fillTo = (seed, n) => { n = cap(n); if (!n) return ''; return seed.padEnd(n, ' ' + seed).slice(0, n); };
 
 function hint(name) {
   const n = name.toLowerCase();
@@ -178,13 +260,13 @@ function plainString(f, i, r) {
 
 function longString(f, i) {
   const h = f.format || hint(f.name);
-  const n = f.max ?? ({ email: 64, url: 160, phone: 22, id: 36, color: 9, person: 64, title: 120, text: 600, place: 60, role: 60 }[h] ?? 120);
+  const n = cap(f.max ?? ({ email: 64, url: 160, phone: 22, id: 36, color: 9, person: 64, title: 120, text: 600, place: 60, role: 60 }[h] ?? 120));
   switch (h) {
     case 'email': { const local = 'maximiliana.alexandra.wolfeschlegel-steinhausen'; const dom = n - '@subdomain.example-company.co.uk'.length >= 8 ? '@subdomain.example-company.co.uk' : '@example.com'; return local.slice(0, Math.max(1, n - dom.length)) + dom; }
     case 'url': return fit(`https://example.com/${UNBROKEN}/${'a'.repeat(n)}`, { max: n });
+    case 'phone': return fit('+44 (0) 20 7946 0958 ext. 12345', { max: n });
     case 'id': case 'uuid': return '00000000-0000-4000-8000-000000000000'.slice(0, n);
     case 'color': return '#ff5b24';
-    case 'phone': return fit('+44 (0) 20 7946 0958 ext. 12345', { max: n });
     case 'person': return i % 2 ? fit('李明 · Lǐ Míng 🌏', f) : LONG_NAME.slice(0, n);
     case 'date': case 'datetime': return new Date(Date.UTC(2099, 11, 31, 23, 59)).toISOString();
     default: return i % 2 ? fillTo(`${UNBROKEN} ${WORDS.join(' ')}`, n) : fillTo(`${WORDS.join(' ')} ${UNBROKEN}`, n);
@@ -206,11 +288,11 @@ function value(f, set, i, types, depth = 0) {
     case 'string':
       if (set === 'long') return longString(f, i);
       if (set === 'rtl') return rtlString(f, i);
-      if (set === 'sparse') return ['email', 'url', 'uuid', 'id'].includes(f.format || hint(f.name)) ? fit(plainString(f, i, r), f) : fit(f.min ? 'a'.repeat(f.min) : '', f);
+      if (set === 'sparse') return ['email', 'url', 'uuid', 'id'].includes(f.format || hint(f.name)) ? fit(plainString(f, i, r), f) : fit(f.min ? 'a'.repeat(cap(f.min)) : '', f);
       return fit(plainString(f, i, r), f);
     case 'number': {
       const h = hint(f.name);
-      if (set === 'long') return f.max ?? (h === 'percent' ? 100 : h === 'money' ? 9999999.99 : 9999999);
+      if (set === 'long') return Number.isFinite(f.max) ? f.max : (h === 'percent' ? 100 : h === 'money' ? 9999999.99 : 9999999);
       if (set === 'sparse') return f.min ?? 0;
       const base = h === 'money' ? +(r() * 900 + 10).toFixed(2) : h === 'percent' ? Math.round(r() * 100) : Math.round(r() * 40 + 1);
       return Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, f.int ? Math.round(base) : base));
@@ -219,11 +301,16 @@ function value(f, set, i, types, depth = 0) {
     case 'date': return set === 'long' ? '2099-12-31T23:59:00.000Z' : set === 'sparse' ? '1970-01-01T00:00:00.000Z' : new Date(Date.UTC(2026, 10, 1 + (i % 28))).toISOString();
     case 'enum': {
       const vals = f.values || [];
+      if (!vals.length) return null;
       if (set === 'long') return vals.reduce((a, b) => (b.length > a.length ? b : a), vals[0]);
       return vals[i % vals.length];
     }
     case 'array': {
-      const n = set === 'long' ? (f.max ?? 50) : set === 'sparse' ? (f.min ?? 0) : Math.min(f.max ?? 3, 3);
+      if (depth > MAX_DEPTH || !f.items) return [];
+      // Nested lists stay short so a recursive schema cannot explode the file.
+      const limit = depth ? 5 : MAX_ITEMS;
+      const want = set === 'long' ? (f.max ?? 50) : set === 'sparse' ? (f.min ?? 0) : Math.min(f.max ?? 3, 3);
+      const n = Math.max(0, Math.min(limit, Math.floor(Number(want) || 0)));
       return Array.from({ length: n }, (_, j) => value({ ...f.items, name: f.items.name || f.name.replace(/s$/, '') }, set, i * 7 + j, types, depth + 1));
     }
     case 'object': return depth > 3 ? {} : record(f.fields, set, i, types, depth + 1);
@@ -234,7 +321,8 @@ function value(f, set, i, types, depth = 0) {
 
 function record(fields, set, i, types, depth = 0) {
   const o = {};
-  for (const f of fields) { const v = value(f, set, i, types, depth); if (v !== undefined) o[f.name] = v; }
+  // defineProperty: a field named __proto__ must stay an ordinary key.
+  for (const f of fields || []) { const v = value(f, set, i, types, depth); if (v !== undefined) Object.defineProperty(o, f.name, { value: v, enumerable: true, writable: true, configurable: true }); }
   return o;
 }
 
@@ -286,7 +374,8 @@ async function checkPage(page) {
     };
     if (document.documentElement.scrollWidth > vw + 1) issues.push({ severity: 'error', kind: 'page-overflow', message: `Page scrolls sideways: content is ${document.documentElement.scrollWidth}px wide in a ${vw}px viewport.` });
     const seen = new Set();
-    for (const el of document.body.querySelectorAll('*')) {
+    const all = document.body ? [...document.body.querySelectorAll('*')].slice(0, 20000) : [];
+    for (const el of all) {
       const cs = getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('[role=toolbar][aria-label="Fixture data"]')) continue;
       const hasText = [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
@@ -314,23 +403,24 @@ async function checkPage(page) {
 }
 
 export async function check({ url, sets = SETS, widths = [320, 640], out = '.design/fixtures/check' }) {
-  const { chromium } = require('playwright');
   fs.mkdirSync(out, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await launch();
   const results = [];
   try {
-    const page = await browser.newPage();
+    const page = await (await browser.newContext(contextDefaults)).newPage();
     for (const set of sets) for (const width of widths) {
       await page.setViewportSize({ width, height: 800 });
       const u = new URL(url); u.searchParams.set('fixture', set);
       const t0 = Date.now();
-      await page.goto(u.href, { waitUntil: 'networkidle' });
+      await open(page, u.href, { idleMs: 2000 });
       const ms = Date.now() - t0;
+      if (!(await isHtml(page))) throw new UsageError(`${url} is not an HTML page, so there is no layout to check.`);
       const r = await checkPage(page);
       if (set === 'empty' && !r.hasEmptyState) r.issues.push({ severity: 'warning', kind: 'no-empty-state', message: 'No element marked data-empty-state. Check the screenshot: does the empty page say what to do next?' });
       if (set === 'many' && r.nodes > 3000) r.issues.push({ severity: 'warning', kind: 'heavy-dom', message: `${r.nodes} DOM nodes after load (${ms} ms). Consider virtualizing the list.` });
       const shot = `${set}-${width}.png`;
-      await page.screenshot({ path: path.join(out, shot), fullPage: set !== 'many' });
+      const h = await page.evaluate(() => document.documentElement.scrollHeight).catch(() => 800);
+      await page.screenshot({ path: path.join(out, shot), fullPage: set !== 'many' && h <= 16000 });
       results.push({ set, width, label: width === 640 ? '1280 at 200% zoom' : `${width}px`, loadMs: ms, issues: r.issues, screenshot: shot });
     }
   } finally { await browser.close(); }
@@ -358,13 +448,14 @@ ${rep.results.map(r => `<section class="c"><h2>${esc(r.set)} <small>${esc(r.labe
 export async function main(args) {
   const sub = args._[0];
   if (sub === 'check') {
-    if (!args.url) throw new Error('Need --url <page> (add --serve <dir> to serve a folder).');
-    const report = await withTarget(args, (url) => check({
-      url,
-      sets: args.sets ? String(args.sets).split(',') : undefined,
-      widths: args.widths ? String(args.widths).split(',').map(Number) : undefined,
-      out: args.out,
-    }));
+    const urls = urlList(args, { serve: !!args.serve });
+    if (urls.length > 1) fail('fixtures check takes one --url at a time.');
+    const opts = {
+      sets: words(args, 'sets', { allowed: SETS }),
+      widths: nums(args, 'widths', { min: 200, max: 4000, maxItems: 6 }),
+      out: str(args, 'out'),
+    };
+    const report = await withTarget({ ...args, url: urls[0] }, (url) => check({ url, ...opts }));
     if (args.json) console.log(JSON.stringify(report, null, 2));
     else {
       for (const r of report.results) {
@@ -376,15 +467,17 @@ export async function main(args) {
     return report.errors ? 1 : 0;
   }
   const file = sub;
-  if (!file) throw new Error('Usage: det fixtures <schema file> [--type Name] [--many 1000]  |  det fixtures check --url <page>');
-  const types = parseSchemaFile(path.resolve(file));
-  const names = args.type ? [args.type] : Object.keys(types);
-  if (!names.length) throw new Error(`No interfaces, types, Zod objects or JSON Schema found in ${file}.`);
-  const out = args.out || '.design/fixtures';
+  if (!file) fail('Usage: det fixtures <schema file> [--type Name] [--many 1000]  |  det fixtures check --url <page>');
+  const many = num(args, 'many', { def: 1000, min: 0, max: 100000, int: true });
+  const types = parseSchemaFile(existingFile(file, 'Schema file'));
+  const only = words(args, 'type');
+  const names = only || Object.keys(types);
+  if (!Object.keys(types).length) fail(`No interfaces, types, Zod objects or JSON Schema found in ${file}.`);
+  for (const name of names) if (!types[name]) fail(`No type ${name} in ${file}. Found: ${Object.keys(types).join(', ')}`);
+  const out = str(args, 'out') || '.design/fixtures';
   fs.mkdirSync(out, { recursive: true });
   for (const name of names) {
-    if (!types[name]) throw new Error(`No type ${name} in ${file}. Found: ${Object.keys(types).join(', ')}`);
-    const sets = generate(types[name], types, { many: args.many ? +args.many : 1000 });
+    const sets = generate(types[name], types, { many });
     fs.writeFileSync(path.join(out, `${name}.json`), JSON.stringify({ type: name, source: file, sets }, null, 2) + '\n');
     console.log(`${name}: ${types[name].length} fields → ${path.join(out, name + '.json')} (${SETS.join(', ')})`);
   }

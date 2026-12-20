@@ -3,7 +3,8 @@
 // Works on JSX/TSX, Vue, Svelte and HTML templates with a small tag tokenizer.
 import fs from 'node:fs';
 import path from 'node:path';
-import { walk, rel, loadConfig } from './scan.js';
+import { walk, rel, loadConfig, readText, globToRe, lineCounter } from './scan.js';
+import { num, existingDir } from './args.js';
 import { buildContext } from './context-pack.js';
 
 const EXTS = ['.tsx', '.jsx', '.vue', '.svelte', '.html'];
@@ -15,19 +16,22 @@ const STRUCTURAL = new Set(['div', 'span', 'section', 'li', 'ul', 'ol', 'article
 export function parseTags(text) {
   const src = text.replace(/<!--[\s\S]*?-->/g, m => m.replace(/[^\n]/g, ' ')).replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, m => m.replace(/[^\n]/g, ' '));
   const root = { tag: '#root', children: [] }, stack = [root];
+  const lineAt = lineCounter(src);
+  const MAX_DEPTH = 400; // deeper nesting is attached to the deepest kept parent
   const re = /<\/?([A-Za-z][\w.:-]*)((?:[^>"'{]|"[^"]*"|'[^']*'|\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\})*?)(\/?)>/g;
   let m;
   while ((m = re.exec(src))) {
     const [all, tag, attrs, selfClose] = m;
     if (all.startsWith('</')) {
-      const i = stack.map(s => s.tag).lastIndexOf(tag);
+      let i = stack.length - 1;
+      while (i > 0 && stack[i].tag !== tag) i--;
       if (i > 0) stack.length = i;
       continue;
     }
     const cls = (attrs.match(/(?:class|className)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*[`'"]([^`'"]*)[`'"]\s*\})/) || []).slice(1).find(Boolean) || '';
-    const node = { tag, classes: cls.split(/\s+/).filter(c => c && !c.includes('$')), children: [], line: src.slice(0, m.index).split('\n').length, styled: /style\s*=|class(Name)?\s*=/.test(attrs) };
+    const node = { tag, classes: cls.split(/\s+/).filter(c => c && !c.includes('$')), children: [], line: lineAt(m.index), styled: /style\s*=|class(Name)?\s*=/.test(attrs) };
     stack[stack.length - 1].children.push(node);
-    if (!selfClose && !/^(img|input|br|hr|meta|link|source|area|col|embed|wbr)$/i.test(tag)) stack.push(node);
+    if (!selfClose && stack.length < MAX_DEPTH && !/^(img|input|br|hr|meta|link|source|area|col|embed|wbr)$/i.test(tag)) stack.push(node);
   }
   return root;
 }
@@ -50,14 +54,17 @@ export function analyse(root, opts = {}) {
   const ctx = opts.ctx || buildContext(root);
   const compNames = new Set(ctx.components.map(c => c.name));
   const compFiles = new Set(ctx.components.map(c => c.file));
+  const ignore = config.ignore.map(globToRe);
   const files = walk(root, EXTS).filter(f => {
     const r = rel(root, f);
-    return !compFiles.has(r) && !/(^|\/)(test|tests|__tests__|\.design|examples?|stories|evals)\//.test(r) && !/\.(test|spec|stories)\./.test(r) && !(config.ignore || []).some(g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*') + '$').test(r));
+    return !compFiles.has(r) && !/(^|\/)(test|tests|__tests__|\.design|examples?|stories|evals)\//.test(r) && !/\.(test|spec|stories)\./.test(r) && !ignore.some(re => re.test(r));
   });
   const perFile = [], patterns = new Map();
   for (const f of files) {
     const r = rel(root, f);
-    const tree = parseTags(fs.readFileSync(f, 'utf8'));
+    const text = readText(f);
+    if (text === null) continue;
+    const tree = parseTags(text);
     let system = 0, raw = 0;
     const rawList = {};
     (function go(n) {
@@ -107,8 +114,9 @@ ${r.unused.length ? `<h2>Components nobody uses</h2><p class="sum">${r.unused.ma
 }
 
 export async function main(args) {
-  const root = path.resolve(args.root || args._[0] || '.');
-  const r = analyse(root, { minCount: args['min-copies'] ? +args['min-copies'] : undefined });
+  const root = existingDir(args.root && args.root !== true ? args.root : args._[0] || '.', 'Project folder');
+  const min = num(args, 'min', { min: 0, max: 100 });
+  const r = analyse(root, { minCount: num(args, 'min-copies', { def: 3, min: 2, max: 1000, int: true }) });
   const out = args.out || path.join(root, '.design/adoption');
   fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(r, null, 2) + '\n');
@@ -124,5 +132,5 @@ export async function main(args) {
     if (r.unused.length) console.log(`\nUnused components: ${r.unused.join(', ')}`);
     console.log(`\nReport: ${path.join(out, 'report.html')}`);
   }
-  return args.min !== undefined && r.totals.coverage < +args.min ? 1 : 0;
+  return min !== undefined && r.totals.coverage < min ? 1 : 0;
 }

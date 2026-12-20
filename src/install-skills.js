@@ -6,13 +6,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { str, words, existingDir, fail } from './args.js';
 
 const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills');
 
 export async function main(args) {
-  const dest = path.resolve(args.dir || (args.project ? path.join(args.root || '.', '.claude/skills') : path.join(os.homedir(), '.claude/skills')));
-  const only = args.only ? String(args.only).split(',') : null;
-  fs.mkdirSync(dest, { recursive: true });
+  const dir = str(args, 'dir', { hint: '<folder>' });
+  const root = args.project && args.root !== undefined ? existingDir(str(args, 'root'), 'Project folder') : '.';
+  const dest = path.resolve(dir || (args.project ? path.join(root, '.claude/skills') : path.join(os.homedir(), '.claude/skills')));
+  const only = words(args, 'only') || null;
+  const available = new Set();
+  for (const g of fs.readdirSync(SRC)) { const gd = path.join(SRC, g); if (!fs.statSync(gd).isDirectory()) continue; available.add(g); for (const n of fs.readdirSync(gd)) if (fs.existsSync(path.join(gd, n, 'SKILL.md'))) available.add(n); }
+  for (const o of only || []) if (!available.has(o)) fail(`--only: no skill or group named "${o}". Run det install-skills without --only to see them all.`);
+  if (fs.existsSync(dest) && !fs.statSync(dest).isDirectory()) fail(`Not a folder: ${dest}`);
+  try { fs.mkdirSync(dest, { recursive: true }); } catch (e) { fail(`Cannot create ${dest}: ${e.code === 'EACCES' ? 'permission denied' : e.code === 'ENOTDIR' || e.code === 'EEXIST' ? 'part of that path is a file' : e.message}`); }
   const installed = [], skipped = [];
   for (const group of fs.readdirSync(SRC)) {
     const gdir = path.join(SRC, group);
