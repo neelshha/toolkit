@@ -1,4 +1,4 @@
-# design-eng-tools (`det`)
+# toolkit (`det`)
 
 Design-engineering tools that work in any project, with any agent. No accounts, no services, nothing to pay for: it is Node, plus Playwright for the tools that open a browser, running on your machine. The one npm dependency is axe-core (MPL-2.0, free).
 
@@ -30,7 +30,7 @@ Tested on the bundled sample (which has deliberate problems for every tool) and 
 ## Install once, use everywhere
 
 ```bash
-npm install -g github:neelshha/design-eng-tools   # puts `det` on your PATH
+npm install -g github:neelshha/toolkit   # puts `det` on your PATH
 npx playwright install chromium                 # once, for the browser tools
 det install-skills                              # skills for Claude Code in every project
 ```
@@ -158,7 +158,7 @@ Set `"grid": 0` if your spacing scale is not on a fixed grid. Silence one line w
 ## In CI
 
 ```yaml
-- run: npm install -g github:neelshha/design-eng-tools
+- run: npm install -g github:neelshha/toolkit
 - run: det context-pack --quiet && det drift-lint --max-warnings 50
 ```
 

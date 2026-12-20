@@ -1,5 +1,5 @@
 {
-  "name": "design-eng-tools",
+  "name": "toolkit",
   "version": "0.1.0",
   "description": "Stack-independent design-engineering tools: context pack, drift lint, visual diff, worst-case fixtures, layout shifts, accessibility, adoption and motion checks.",
   "type": "module",

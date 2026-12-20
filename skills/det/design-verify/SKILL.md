@@ -5,7 +5,7 @@ description: Use before finishing any UI change in any project, to check it agai
 
 # Verify UI changes with det
 
-Works in any project. Needs the `det` command (design-eng-tools) on PATH.
+Works in any project. Needs the `det` command (from github.com/neelshha/toolkit) on PATH.
 
 1. **Context.** If the project has no `.design/context.json`, run `det context-pack` once. It writes the AGENTS.md design-system section, a project skill and the local `design-system` MCP server entry. Re-run it after tokens or components change.
 2. **Lint changed files.** `det drift-lint <files>` (or `det drift-lint` for the whole repo). Fix every error. Use `--fix` for exact token matches, then review the diff. Explain any warning you leave in place, citing its rule ID.
