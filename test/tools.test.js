@@ -71,6 +71,20 @@ test('drift lint ignores clean code and component internals', () => {
   assert.equal(lintText('<a href="#add">x</a>', 'x.html', ctx).findings.length, 0);
 });
 
+test('drift lint leaves palettes, wrapped tokens, hairlines, loops and plain data alone', () => {
+  const ctx = buildContext(EXAMPLE);
+  const findingsFor = (text, file) => lintText(text, file, ctx).findings.map(f => f.rule);
+  assert.deepEqual(findingsFor(`export const GRID_COLORS = { light: "#EDEDED", dark: "#1A1A1A" };`, 'src/lib/spreadsheet-grid-colors.ts'), []);
+  assert.deepEqual(findingsFor(`export const CHART = ["#8bc27f", "#eba66d"];`, 'src/handlers/chart-theme-utils.ts'), []);
+  assert.deepEqual(findingsFor(`.a { color: hsl(var(--primary)); border-color: hsl(var(--border) / 0.5); background: rgb(var(--ink)); }`, 'x.css'), []);
+  assert.deepEqual(findingsFor(`.a { margin-left: -1px; padding: 0.5px; }`, 'x.css'), []);
+  assert.deepEqual(findingsFor(`<span className="animate-pulse [animation-duration:2.6s]">Thinking</span>`, 'x.tsx'), []);
+  assert.deepEqual(findingsFor(`const [size] = useState({\n  width: 0,\n  scale: 0,\n})`, 'use-window-size.ts'), []);
+  assert.ok(findingsFor(`<motion.div initial={{ scale: 0 }} />`, 'x.tsx').includes('motion/scale-zero'));
+  assert.ok(findingsFor(`<div className="bg-[#ff5b24]" />`, 'src/components/theme-toggle.tsx').includes('color/hardcoded'));
+  assert.ok(findingsFor(`.a { margin-left: -3px; }`, 'x.css').includes('space/off-grid'));
+});
+
 test('drift lint --fix replaces exact token matches and exits non-zero while errors remain', () => {
   const d = copy();
   const r = spawnSync('node', [DET, 'drift-lint', '--fix', '--json'], { cwd: d, encoding: 'utf8' });

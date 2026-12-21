@@ -13,6 +13,10 @@ const MARKUP = ['.tsx', '.jsx', '.vue', '.svelte', '.html'];
 const RAW = { button: ['Button'], input: ['Input', 'TextField'], select: ['Select'], textarea: ['Textarea', 'TextArea'], dialog: ['Dialog', 'Modal'], a: ['Link'], img: ['Image'], table: ['Table'] };
 const SPACE_PROPS = 'padding|margin|gap|row-gap|column-gap|inset|padding-(?:top|right|bottom|left|inline|block)(?:-start|-end)?|margin-(?:top|right|bottom|left|inline|block)(?:-start|-end)?';
 const TW_SPACE = 'p|px|py|pt|pr|pb|pl|ps|pe|m|mx|my|mt|mr|mb|ml|ms|me|gap|gap-x|gap-y|space-x|space-y';
+// Files named for colours (spreadsheet-grid-colors.ts, chart-theme-utils.ts, editor-themes.ts) are palettes: literals are their job.
+const PALETTE_FILE = /(^|[-_.])(colou?rs?|palettes?|themes?)([-_.]|$)/i;
+const LOOPING_ANIMATION = /\binfinite\b|\bInfinity\b|(?<=["'`\s])animate-(?:pulse|spin|ping|bounce)\b/;
+const MOTION_SETUP = /initial|exit|animate|variants|keyframes|\bfrom\b|transform|transition|motion/i;
 
 function loadCtx(root) {
   const p = path.join(root, '.design/context.json');
@@ -29,6 +33,7 @@ export function lintText(text, file, ctx, opts = {}) {
   const ext = path.extname(file);
   const isCss = ext === '.css' || ext === '.scss';
   const isMarkup = MARKUP.includes(ext);
+  const isPaletteFile = !isMarkup && PALETTE_FILE.test(path.basename(file, ext));
   const grid = ctx.config?.grid ?? 4;
   const maxMs = ctx.config?.maxDurationMs ?? 300;
   const compNames = new Set(ctx.components.map(c => c.name));
@@ -55,12 +60,14 @@ export function lintText(text, file, ctx, opts = {}) {
     if (isMarkup) for (const m of ln.matchAll(/<([A-Z]\w*)/g)) if (compNames.has(m[1])) good++;
 
     /* colour */
-    if (!isVarDef) {
+    if (!isVarDef && !isPaletteFile) {
       const colorRe = isCss
         ? /(#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\))/g
         : /(?<=['"`[(:,\s])(#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})|rgba?\([\d\s.,%/]+\)|hsla?\([\d\s.,%/deg]+\))(?=['"`\]);,\s]|$)/g;
       for (const m of ln.matchAll(colorRe)) {
         const raw = m[1];
+        // hsl(var(--primary)) and rgb(var(--ink) / 0.5) wrap a token, they are not literals.
+        if (/^\w+\(\s*var\(/.test(raw)) continue;
         // A custom-property definition is a token, even when several share one minified line.
         if (isCss && /--[\w-]+\s*:[^;{}]*$/.test(ln.slice(Math.max(0, m.index - 300), m.index))) continue;
         if (/^#/.test(raw) && ![4, 5, 7, 9].includes(raw.length)) continue;
@@ -92,7 +99,8 @@ export function lintText(text, file, ctx, opts = {}) {
         spaceVals.push({ px: +m[1], raw: `${m[1]}px`, col: m.index + 1, tw: true });
     }
     for (const s of spaceVals) {
-      if (s.px === 0) continue;
+      // 1px and below is a hairline: border overlap (margin: -1px) or sub-pixel nudges, never a spacing step.
+      if (Math.abs(s.px) <= 1) continue;
       const t = nearest(`${Math.abs(s.px)}px`, 'space|spacing|gap');
       if (grid && Math.abs(s.px) % grid !== 0) {
         add({ line, col: s.col, severity: 'error', rule: 'space/off-grid', ruleId: 'DS-3', message: `${Math.abs(s.px)}px is off the ${grid}px grid${t ? `; nearest token ${t.token} (${t.value})` : ''}.`, suggestion: t && `var(${t.cssVar})` });
@@ -128,11 +136,14 @@ export function lintText(text, file, ctx, opts = {}) {
     let m;
     if ((m = ln.match(/transition(?:-property)?\s*:\s*['"]?all\b/) || ln.match(/(?<=["'`\s])transition-all\b/)))
       add({ line, col: m.index + 1, severity: 'error', rule: 'motion/transition-all', ruleId: 'MO-2', message: 'transition: all animates everything, including layout. Name the properties (e.g. transform, opacity).' });
-    if ((m = ln.match(/scale\(\s*0\s*\)|\bscale\s*:\s*0(?![.\d])|(?<=["'`\s])scale-0\b/)))
+    m = ln.match(/scale\(\s*0\s*\)|\bscale\s*:\s*0(?![.\d])|(?<=["'`\s])scale-0\b/);
+    // In script, `scale: 0` is only motion inside an animation setup (initial, variants, keyframes), not in plain data.
+    const isPlainDataScale = m && !isCss && m[0].startsWith('scale') && m[0].includes(':') && !MOTION_SETUP.test(lines.slice(Math.max(0, i - 3), i + 1).join('\n'));
+    if (m && !isPlainDataScale)
       add({ line, col: m.index + 1, severity: 'error', rule: 'motion/scale-zero', ruleId: 'MO-4', message: 'Animating from scale(0) pops instead of entering. Start from 0.95 with opacity 0.' });
     if (motionCtx && (m = ln.match(/\bease-in\b(?!-out)|easeIn\b(?!Out)/)))
       add({ line, col: m.index + 1, severity: 'warning', rule: 'motion/ease-in', ruleId: 'MO-3', message: 'ease-in starts slow, so UI feels late. Use ease-out (or a custom ease-out curve token).' });
-    if (motionCtx && !/infinite/.test(ln)) {
+    if (motionCtx && !LOOPING_ANIMATION.test(ln)) {
       for (const d of ln.matchAll(/(?<![\w-])(\d+(?:\.\d+)?)(ms|s)\b/g)) {
         const val = +d[1] * (d[2] === 's' ? 1000 : 1);
         if (val > maxMs && val < 60000) add({ line, col: d.index + 1, severity: 'warning', rule: 'motion/too-long', ruleId: 'MO-1', message: `${d[0]} is over the ${maxMs} ms UI motion cap. Modals, drawers, sheets and toasts may run up to 500 ms.` });
